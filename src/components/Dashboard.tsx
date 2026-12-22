@@ -1,0 +1,487 @@
+"use client";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { signOut } from "next-auth/react";
+import Chart from "./Chart";
+import type { Alert, Candle, Holding, Quote } from "@/lib/types";
+import type { Insights } from "@/lib/analysts";
+
+type QuoteX = Quote & {
+  analyst: { consensus: string | null; avgTarget: number | null; highTarget: number | null; lowTarget: number | null; upsidePct: number | null } | null;
+};
+const TFS = ["15m", "30m", "1h", "4h", "1D", "1W", "1M"] as const;
+const ZOOMS: [string, number][] = [["1D", 1], ["1W", 7], ["1M", 30], ["3M", 91], ["6M", 182], ["1Y", 365], ["5Y", 1826], ["Max", 36500]];
+const BARS_PER_DAY: Record<string, number> = { "15m": 64, "30m": 32, "1h": 16, "4h": 4, "1D": 0.69, "1W": 0.14, "1M": 0.033 };
+
+const fmt$ = (n: number | null | undefined, d = 2) =>
+  n == null || !Number.isFinite(n) ? "—" : `$${n.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d })}`;
+const fmtPct = (n: number | null | undefined) =>
+  n == null || !Number.isFinite(n) ? "—" : `${n >= 0 ? "+" : ""}${n.toFixed(2)}%`;
+const cls = (n: number) => (n >= 0 ? "up" : "down");
+const sessionLabel = (s: string) =>
+  ({ premarket: "Premarket", regular: "Market open", "after-hours": "After hours", overnight: "Overnight", closed: "Market closed" } as Record<string, string>)[s] ?? s;
+
+function Sparkline({ q, avgCost, showCost }: { q: QuoteX; avgCost: number | null; showCost: boolean }) {
+  const pts = q.sparkline;
+  if (pts.length < 2) return <span className="muted">—</span>;
+  const W = 110, H = 34;
+  let lo = Math.min(...pts.map((p) => p.c)), hi = Math.max(...pts.map((p) => p.c));
+  if (showCost && avgCost) { lo = Math.min(lo, avgCost); hi = Math.max(hi, avgCost); }
+  const pad = (hi - lo) * 0.1 || 0.01; lo -= pad; hi += pad;
+  const X = (i: number) => (i / (pts.length - 1)) * W;
+  const Y = (c: number) => H - ((c - lo) / (hi - lo)) * H;
+  const line = (sel: (p: { ext: boolean }) => boolean) =>
+    pts.map((p, i) => (sel(p) ? `${X(i)},${Y(p.c)}` : null)).filter(Boolean).join(" ");
+  const up = pts[pts.length - 1].c >= pts[0].c;
+  return (
+    <svg width={W} height={H} className="spark">
+      {showCost && avgCost != null && (
+        <line x1={0} x2={W} y1={Y(avgCost)} y2={Y(avgCost)} stroke="#bc8cff" strokeDasharray="4 3" />
+      )}
+      <polyline points={line((p) => !p.ext)} fill="none" stroke={up ? "#2ea043" : "#f85149"} strokeWidth={1.6} />
+      <polyline points={line((p) => p.ext)} fill="none" stroke="#8b949e" strokeWidth={1.6} strokeDasharray="3 2" />
+    </svg>
+  );
+}
+
+export default function Dashboard({ userName, devMode }: { userName: string; devMode: boolean }) {
+  const [tab, setTab] = useState<"dashboard" | "portfolio">("dashboard");
+  const [watchlist, setWatchlist] = useState<string[]>([]);
+  const [holdings, setHoldings] = useState<Holding[]>([]);
+  const [alerts, setAlerts] = useState<Alert[]>([]);
+  const [quotes, setQuotes] = useState<Record<string, QuoteX>>({});
+  const [selected, setSelected] = useState("SOUN");
+  const [tf, setTf] = useState<string>("1D");
+  const [zoom, setZoom] = useState("1Y");
+  const [candles, setCandles] = useState<Candle[]>([]);
+  const [insights, setInsights] = useState<Insights | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [showCost, setShowCost] = useState(true);
+  const [sort, setSort] = useState<{ key: string; dir: 1 | -1 }>({ key: "ticker", dir: 1 });
+  const [newTicker, setNewTicker] = useState("");
+  const [msg, setMsg] = useState("");
+  const [alertForm, setAlertForm] = useState<{ ticker: string; direction: "above" | "below"; price: string } | null>(null);
+  const [holdingForm, setHoldingForm] = useState({ ticker: "", shares: "", avgCost: "" });
+  const [openHolding, setOpenHolding] = useState<string | null>(null);
+  const [history, setHistory] = useState<{ t: number; v: number }[]>([]);
+  const alertsRef = useRef<Alert[]>([]);
+  alertsRef.current = alerts;
+
+  const api = useCallback(async (url: string, init?: RequestInit) => {
+    const res = await fetch(url, { headers: { "Content-Type": "application/json" }, ...init });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    return data;
+  }, []);
+
+  const loadMe = useCallback(async () => {
+    const d = await api("/api/me");
+    setWatchlist(d.watchlist); setHoldings(d.holdings); setAlerts(d.alerts);
+    return d;
+  }, [api]);
+
+  const loadQuotes = useCallback(async (tickers: string[]) => {
+    if (!tickers.length) return;
+    const d = await api(`/api/quote?tickers=${tickers.join(",")}`);
+    const map: Record<string, QuoteX> = {};
+    for (const q of d.quotes as QuoteX[]) map[q.ticker] = q;
+    setQuotes((prev) => ({ ...prev, ...map }));
+    // Evaluate alerts against regular-session prices only.
+    for (const a of alertsRef.current) {
+      if (a.triggeredAt) continue;
+      const q = map[a.ticker];
+      if (!q) continue;
+      const hit = a.direction === "above" ? q.price >= a.price : q.price <= a.price;
+      if (hit) {
+        await api("/api/alerts", { method: "PATCH", body: JSON.stringify({ id: a.id, action: "trigger" }) }).catch(() => {});
+        setAlerts((prev) => prev.map((x) => (x.id === a.id ? { ...x, triggeredAt: Date.now() } : x)));
+      }
+    }
+  }, [api]);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const d = await loadMe();
+        const tickers = [...new Set([...d.watchlist, ...d.holdings.map((h: Holding) => h.ticker), ...d.alerts.map((a: Alert) => a.ticker)])];
+        await loadQuotes(tickers);
+        if (d.watchlist.length) setSelected(d.watchlist[0]);
+      } catch (e) { setMsg(e instanceof Error ? e.message : "Failed to load"); }
+    })();
+  }, [loadMe, loadQuotes]);
+
+  // Poll quotes every 60s while open (alerts evaluated on each poll).
+  const allTickers = useMemo(
+    () => [...new Set([...watchlist, ...holdings.map((h) => h.ticker), ...alerts.map((a) => a.ticker)])],
+    [watchlist, holdings, alerts]
+  );
+  useEffect(() => {
+    if (!allTickers.length) return;
+    const id = setInterval(() => loadQuotes(allTickers).catch(() => {}), 60_000);
+    return () => clearInterval(id);
+  }, [allTickers, loadQuotes]);
+
+  useEffect(() => {
+    api(`/api/chart?ticker=${selected}&tf=${tf}`)
+      .then((d) => { setCandles(d.candles); setQuotes((p) => ({ ...p, [selected]: { ...p[selected], ...d.quote, analyst: p[selected]?.analyst ?? null } })); })
+      .catch((e) => setMsg(e.message));
+    setInsights(null);
+    api(`/api/insights?ticker=${selected}`).then(setInsights).catch(() => setInsights(null));
+  }, [selected, tf, api]);
+
+  // Portfolio history: today's share counts at past daily closes.
+  useEffect(() => {
+    if (!holdings.length) { setHistory([]); return; }
+    api(`/api/history?tickers=${holdings.map((h) => h.ticker).join(",")}`)
+      .then((d) => {
+        const byDay = new Map<number, number>();
+        for (const h of holdings) {
+          for (const p of d.closes[h.ticker] ?? []) byDay.set(p.t, (byDay.get(p.t) ?? 0) + p.c * h.shares);
+        }
+        setHistory([...byDay.entries()].sort((a, b) => a[0] - b[0]).map(([t, v]) => ({ t, v })));
+      })
+      .catch(() => setHistory([]));
+  }, [holdings, api]);
+
+  const holdingOf = (t: string) => holdings.find((h) => h.ticker === t);
+  const selQuote = quotes[selected];
+
+  const portfolio = useMemo(() => {
+    let value = 0, today = 0, cost = 0, earned = 0, earnedBase = 0, noCost = 0;
+    const rows = holdings.map((h) => {
+      const q = quotes[h.ticker];
+      const price = q?.price ?? 0;
+      const v = price * h.shares;
+      const t = q ? q.change * h.shares : 0;
+      const c = h.avgCost != null ? h.avgCost * h.shares : null;
+      const e = c != null ? v - c : null;
+      value += v; today += t;
+      if (c != null && e != null) { cost += c; earned += e; earnedBase += c; } else noCost++;
+      return { h, q, price, value: v, today: t, cost: c, earned: e, earnedPct: c ? ((e ?? 0) / c) * 100 : null };
+    });
+    const sorted = [...rows].sort((a, b) => (b.earnedPct ?? -Infinity) - (a.earnedPct ?? -Infinity));
+    return {
+      rows, value, today, cost, earned,
+      earnedPct: earnedBase ? (earned / earnedBase) * 100 : null,
+      noCost, best: sorted[0], weakest: sorted[sorted.length - 1],
+    };
+  }, [holdings, quotes]);
+
+  const sortedWatch = useMemo(() => {
+    const rows = watchlist.map((t) => ({ t, q: quotes[t] }));
+    const val = (r: (typeof rows)[number]) => {
+      switch (sort.key) {
+        case "price": return r.q?.price ?? -Infinity;
+        case "change": return r.q?.changePct ?? -Infinity;
+        case "upside": return r.q?.analyst?.upsidePct ?? -Infinity;
+        default: return r.t;
+      }
+    };
+    return rows.sort((a, b) => {
+      const va = val(a), vb = val(b);
+      return (typeof va === "string" ? va.localeCompare(vb as string) : (va as number) - (vb as number)) * sort.dir;
+    });
+  }, [watchlist, quotes, sort]);
+
+  const triggered = alerts.filter((a) => a.triggeredAt);
+  const initialCount = Math.max(10, Math.round((ZOOMS.find(([z]) => z === zoom)?.[1] ?? 365) * (BARS_PER_DAY[tf] ?? 1)));
+
+  async function act(fn: () => Promise<void>) {
+    try { setMsg(""); await fn(); } catch (e) { setMsg(e instanceof Error ? e.message : "Failed"); }
+  }
+  const refreshAll = async () => { const d = await loadMe(); await loadQuotes([...new Set([...d.watchlist, ...d.holdings.map((h: Holding) => h.ticker)])]); };
+
+  const extCell = (q?: QuoteX) =>
+    q?.extended ? (
+      <div className="ext">
+        {sessionLabel(q.extended.session)} {fmt$(q.extended.price)}{" "}
+        <span className={cls(q.extended.change)}>{fmtPct(q.extended.changePct)}</span>
+        <span className="muted"> · {new Date(q.extended.lastBarTime).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+      </div>
+    ) : null;
+
+  return (
+    <div className="wrap">
+      <header className="topbar">
+        <div>
+          <h1>Watchlist Dashboard</h1>
+          <div className="muted small">
+            {selQuote ? sessionLabel(selQuote.session) : ""} · Quotes may be delayed · Extended-hours prices are display-only
+          </div>
+        </div>
+        <div className="row">
+          <span className="muted">{userName}{devMode ? " (dev bypass)" : ""}</span>
+          {!devMode && <button onClick={() => signOut()}>Sign out</button>}
+        </div>
+      </header>
+
+      {triggered.length > 0 && (
+        <div className="banner">
+          🔔 {triggered.map((a) => `${a.ticker} ${a.direction} ${fmt$(a.price)}`).join(" · ")} — alert triggered (in-app only)
+        </div>
+      )}
+      {msg && <div className="banner error">{msg}</div>}
+
+      <nav className="tabs">
+        <button className={tab === "dashboard" ? "active" : ""} onClick={() => setTab("dashboard")}>
+          Dashboard <span className="muted">{watchlist.length} tickers</span>
+        </button>
+        <button className={tab === "portfolio" ? "active" : ""} onClick={() => setTab("portfolio")}>
+          Portfolio <span className="muted">{fmt$(portfolio.value)} <span className={cls(portfolio.today)}>{fmtPct(portfolio.value ? (portfolio.today / (portfolio.value - portfolio.today || 1)) * 100 : 0)}</span></span>
+        </button>
+      </nav>
+
+      {tab === "dashboard" && (
+        <>
+          <section className="card">
+            <div className="row spread">
+              <h2>Watchlist</h2>
+              <label className="small muted">
+                <input type="checkbox" checked={showCost} onChange={(e) => setShowCost(e.target.checked)} /> average-cost line
+              </label>
+            </div>
+            <form
+              className="row"
+              onSubmit={(e) => { e.preventDefault(); act(async () => {
+                const t = newTicker.trim().toUpperCase(); if (!t) return;
+                await api("/api/watchlist", { method: "POST", body: JSON.stringify({ ticker: t }) });
+                setNewTicker(""); await refreshAll(); setSelected(t);
+              }); }}
+            >
+              <input value={newTicker} onChange={(e) => setNewTicker(e.target.value)} placeholder="Add ticker, e.g. AAPL" />
+              <button type="submit">Add</button>
+            </form>
+            <table>
+              <thead>
+                <tr>
+                  {(["ticker", "price", "change", "upside"] as const).map((k) => (
+                    <th key={k} onClick={() => setSort((s) => ({ key: k, dir: s.key === k ? (s.dir === 1 ? -1 : 1) : 1 }))} className="sortable">
+                      {k === "ticker" ? "Ticker" : k === "price" ? "Price" : k === "change" ? "Day" : "Analyst upside"}{sort.key === k ? (sort.dir === 1 ? " ↑" : " ↓") : ""}
+                    </th>
+                  ))}
+                  <th>Trend</th><th>Analysts</th><th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {sortedWatch.map(({ t, q }) => (
+                  <tr key={t} className={t === selected ? "selected" : ""} onClick={() => setSelected(t)}>
+                    <td><strong>{t}</strong><div className="muted small">{q?.name ?? ""}</div></td>
+                    <td>{fmt$(q?.price)}{extCell(q)}</td>
+                    <td className={q ? cls(q.change) : ""}>{q ? `${fmt$(q.change)} (${fmtPct(q.changePct)})` : "…"}</td>
+                    <td>{q?.analyst?.upsidePct != null ? <span className={cls(q.analyst.upsidePct)}>{fmtPct(q.analyst.upsidePct)}</span> : "—"}</td>
+                    <td>{q && <Sparkline q={q} avgCost={holdingOf(t)?.avgCost ?? null} showCost={showCost} />}</td>
+                    <td className="small">
+                      {q?.analyst ? <>{q.analyst.consensus ?? ""}{q.analyst.avgTarget ? <div className="muted">target {fmt$(q.analyst.avgTarget)} ({fmt$(q.analyst.lowTarget)}–{fmt$(q.analyst.highTarget)})</div> : null}</> : <span className="muted">Analysts loading…</span>}
+                    </td>
+                    <td className="row" onClick={(e) => e.stopPropagation()}>
+                      <button title="Price alert" onClick={() => setAlertForm({ ticker: t, direction: "above", price: q ? q.price.toFixed(2) : "" })}>🔔</button>
+                      <button title="Remove" onClick={() => act(async () => { await api(`/api/watchlist?ticker=${t}`, { method: "DELETE" }); await refreshAll(); })}>✕</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+
+          <section className="card">
+            <div className="row spread wrapflex">
+              <div>
+                <h2>{selected} {selQuote && <span className="muted small">{selQuote.name}</span>}</h2>
+                {selQuote && (
+                  <div>
+                    <strong className="big">{fmt$(selQuote.price)}</strong>{" "}
+                    <span className={cls(selQuote.change)}>{fmt$(selQuote.change)} ({fmtPct(selQuote.changePct)})</span>
+                    <span className="muted small"> · {sessionLabel(selQuote.session)} · {new Date(selQuote.marketTime).toLocaleString()}</span>
+                    {extCell(selQuote)}
+                  </div>
+                )}
+              </div>
+              <button onClick={() => setExpanded((x) => !x)}>{expanded ? "Shrink" : "Expand"}</button>
+            </div>
+            <div className="row wrapflex">
+              <span className="muted small">Candle</span>
+              {TFS.map((x) => <button key={x} className={tf === x ? "chip active" : "chip"} onClick={() => setTf(x)}>{x}</button>)}
+              <span className="muted small" style={{ marginLeft: 12 }}>Zoom to</span>
+              {ZOOMS.map(([z]) => <button key={z} className={zoom === z ? "chip active" : "chip"} onClick={() => setZoom(z)}>{z}</button>)}
+            </div>
+            <Chart
+              candles={candles}
+              avgCost={holdingOf(selected)?.avgCost ?? null}
+              showCost={showCost}
+              initialCount={initialCount}
+              height={expanded ? 640 : 380}
+              resetKey={`${selected}-${tf}-${zoom}`}
+            />
+            <div className="muted small">Drag to pan · drag price/time axes to stretch · pinch or Ctrl+scroll to zoom · shaded = extended hours · MA20/MA50</div>
+          </section>
+
+          <section className="card">
+            <h2>{selected} — analysts, earnings, news</h2>
+            {!insights ? <p className="muted">Analysts loading…</p> : (
+              <>
+                <div className="grid">
+                  {insights.sources.map((s) => (
+                    <div key={s.source} className="source">
+                      <a href={s.url} target="_blank" rel="noreferrer">{s.source}</a>
+                      {s.available ? (
+                        <>
+                          <div><strong>{s.consensus ?? "—"}</strong></div>
+                          {s.avgTarget != null && <div className="small">Avg target {fmt$(s.avgTarget)}{s.lowTarget != null && <> · range {fmt$(s.lowTarget)}–{fmt$(s.highTarget)}</>}</div>}
+                          {s.note && <div className="muted small">{s.note}</div>}
+                        </>
+                      ) : <div className="muted small">{s.note ?? "Unavailable"}</div>}
+                    </div>
+                  ))}
+                </div>
+                <h3>Next earnings (estimate)</h3>
+                {insights.earnings.length ? (
+                  <ul>
+                    {insights.earnings.map((e, i) => (
+                      <li key={i}>{new Date(e.date).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" })} — <a href={e.url} target="_blank" rel="noreferrer">{e.source}</a></li>
+                    ))}
+                  </ul>
+                ) : <p className="muted">No estimate available.</p>}
+                {insights.earnings.length > 1 && <p className="muted small">Sources may disagree; treat as an estimate range.</p>}
+                <h3>News</h3>
+                <ul className="news">
+                  {insights.news.map((n, i) => (
+                    <li key={i}><a href={n.link} target="_blank" rel="noreferrer">{n.title}</a>
+                      <span className="muted small"> {n.source}{n.publishedAt ? ` · ${new Date(n.publishedAt).toLocaleDateString()}` : ""}</span></li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </section>
+
+          <section className="card">
+            <h2>Price alerts</h2>
+            <p className="muted small">Alerts banner inside this app only — no chat or push notification. Checked every minute while the site is open, against regular-session prices.</p>
+            {alertForm && (
+              <form className="row wrapflex" onSubmit={(e) => { e.preventDefault(); act(async () => {
+                await api("/api/alerts", { method: "POST", body: JSON.stringify({ ticker: alertForm.ticker, direction: alertForm.direction, price: Number(alertForm.price) }) });
+                setAlertForm(null); await loadMe();
+              }); }}>
+                <strong>{alertForm.ticker}</strong>
+                <select value={alertForm.direction} onChange={(e) => setAlertForm({ ...alertForm, direction: e.target.value as "above" | "below" })}>
+                  <option value="above">rises above</option><option value="below">falls below</option>
+                </select>
+                <input type="number" step="any" min="0" value={alertForm.price} onChange={(e) => setAlertForm({ ...alertForm, price: e.target.value })} />
+                {[-10, -5, 5, 10].map((p) => (
+                  <button type="button" key={p} className="chip" onClick={() => {
+                    const base = quotes[alertForm.ticker]?.price ?? Number(alertForm.price);
+                    setAlertForm({ ...alertForm, direction: p >= 0 ? "above" : "below", price: (base * (1 + p / 100)).toFixed(2) });
+                  }}>{p > 0 ? "+" : ""}{p}%</button>
+                ))}
+                <button type="submit">Create alert</button>
+                <button type="button" onClick={() => setAlertForm(null)}>Cancel</button>
+              </form>
+            )}
+            <ul>
+              {alerts.map((a) => (
+                <li key={a.id} className="row">
+                  <span>{a.ticker} {a.direction} {fmt$(a.price)}{a.triggeredAt ? ` — triggered ${new Date(a.triggeredAt).toLocaleString()}` : ""}</span>
+                  {a.triggeredAt && <button onClick={() => act(async () => { await api("/api/alerts", { method: "PATCH", body: JSON.stringify({ id: a.id, action: "rearm" }) }); await loadMe(); })}>Re-arm</button>}
+                  <button onClick={() => act(async () => { await api(`/api/alerts?id=${a.id}`, { method: "DELETE" }); await loadMe(); })}>Delete</button>
+                </li>
+              ))}
+              {!alerts.length && <li className="muted">No alerts yet — use the 🔔 on a watchlist row.</li>}
+            </ul>
+          </section>
+        </>
+      )}
+
+      {tab === "portfolio" && (
+        <section className="card">
+          <h2>Portfolio</h2>
+          {holdings.length === 0 ? <p className="muted">Your portfolio is empty. Add your first holding below — it is visible only to your account.</p> : (
+            <>
+              <div className="grid stats">
+                <div><div className="muted small">Total value</div><strong className="big">{fmt$(portfolio.value)}</strong></div>
+                <div><div className="muted small">Today</div><strong className={cls(portfolio.today)}>{fmt$(portfolio.today)}</strong></div>
+                <div><div className="muted small">Cost basis</div><strong>{fmt$(portfolio.cost)}</strong></div>
+                <div><div className="muted small">Earned / lost</div>
+                  <strong className={cls(portfolio.earned)}>{fmt$(portfolio.earned)} ({fmtPct(portfolio.earnedPct)})</strong></div>
+                {portfolio.best?.earnedPct != null && <div><div className="muted small">Best</div>{portfolio.best.h.ticker} <span className="up">{fmtPct(portfolio.best.earnedPct)}</span></div>}
+                {portfolio.weakest?.earnedPct != null && portfolio.weakest !== portfolio.best && <div><div className="muted small">Weakest</div>{portfolio.weakest.h.ticker} <span className={cls(portfolio.weakest.earnedPct)}>{fmtPct(portfolio.weakest.earnedPct)}</span></div>}
+              </div>
+              {portfolio.noCost > 0 && <p className="muted small">{portfolio.noCost} holding(s) without average cost count toward value and today&apos;s move, but not toward earned/lost.</p>}
+              <div className="alloc">
+                {portfolio.rows.map((r, i) => (
+                  <div key={r.h.ticker} title={`${r.h.ticker} ${portfolio.value ? ((r.value / portfolio.value) * 100).toFixed(1) : 0}%`}
+                    style={{ width: `${portfolio.value ? (r.value / portfolio.value) * 100 : 0}%`, background: `hsl(${(i * 67) % 360} 60% 45%)` }} />
+                ))}
+              </div>
+              {history.length > 1 && (
+                <>
+                  <h3>Value history</h3>
+                  <p className="muted small">Today&apos;s share counts at past daily closes — how current positions would have moved, not your actual past balance.</p>
+                  <HistoryChart points={history} cost={portfolio.cost} />
+                </>
+              )}
+              <table>
+                <thead><tr><th>Ticker</th><th>Price</th><th>Shares</th><th>Value</th><th>Allocation</th><th>Today</th><th>Earned/lost</th><th></th></tr></thead>
+                <tbody>
+                  {portfolio.rows.map((r) => (
+                    <Fragment key={r.h.ticker}>
+                      <tr onClick={() => setOpenHolding(openHolding === r.h.ticker ? null : r.h.ticker)} className="sortable">
+                        <td><strong>{r.h.ticker}</strong>{extCell(r.q)}</td>
+                        <td>{fmt$(r.price)}</td><td>{r.h.shares}</td><td>{fmt$(r.value)}</td>
+                        <td>{portfolio.value ? `${((r.value / portfolio.value) * 100).toFixed(1)}%` : "—"}</td>
+                        <td className={cls(r.today)}>{fmt$(r.today)}</td>
+                        <td>{r.earned != null ? <span className={cls(r.earned)}>{fmt$(r.earned)} ({fmtPct(r.earnedPct)})</span> : <span className="muted">no avg cost</span>}</td>
+                        <td className="row" onClick={(e) => e.stopPropagation()}>
+                          <button onClick={() => { setSelected(r.h.ticker); setTab("dashboard"); }}>Chart</button>
+                          <button title="Price alert" onClick={() => { setTab("dashboard"); setAlertForm({ ticker: r.h.ticker, direction: "above", price: r.price.toFixed(2) }); }}>🔔</button>
+                          <button onClick={() => act(async () => { await api(`/api/holdings?ticker=${r.h.ticker}`, { method: "DELETE" }); await refreshAll(); })}>✕</button>
+                        </td>
+                      </tr>
+                      {openHolding === r.h.ticker && (
+                        <tr key={`${r.h.ticker}-detail`}><td colSpan={8} className="small">
+                          Avg cost {fmt$(r.h.avgCost)} · cost basis {fmt$(r.cost)} · per-share gain {r.h.avgCost != null ? fmt$(r.price - r.h.avgCost) : "—"}
+                          {r.h.avgCost != null && <> · break-even distance {fmtPct(((r.h.avgCost - r.price) / r.price) * 100)}</>}
+                          {" "}· day range {fmt$(r.q?.dayLow)}–{fmt$(r.q?.dayHigh)} · 52-week {fmt$(r.q?.fiftyTwoWeekLow)}–{fmt$(r.q?.fiftyTwoWeekHigh)}
+                          {r.q?.analyst?.avgTarget != null && <> · analyst target {fmt$(r.q.analyst.avgTarget)} ({fmtPct(r.q.analyst.upsidePct)} upside)</>}
+                        </td></tr>
+                      )}
+                    </Fragment>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          )}
+          <h3>Add / update holding</h3>
+          <form className="row wrapflex" onSubmit={(e) => { e.preventDefault(); act(async () => {
+            await api("/api/holdings", { method: "POST", body: JSON.stringify({
+              ticker: holdingForm.ticker.trim().toUpperCase(), shares: Number(holdingForm.shares),
+              avgCost: holdingForm.avgCost === "" ? null : Number(holdingForm.avgCost),
+            }) });
+            setHoldingForm({ ticker: "", shares: "", avgCost: "" }); await refreshAll();
+          }); }}>
+            <input placeholder="Ticker" value={holdingForm.ticker} onChange={(e) => setHoldingForm({ ...holdingForm, ticker: e.target.value })} required />
+            <input placeholder="Shares" type="number" step="any" min="0" value={holdingForm.shares} onChange={(e) => setHoldingForm({ ...holdingForm, shares: e.target.value })} required />
+            <input placeholder="Avg cost (optional)" type="number" step="any" min="0" value={holdingForm.avgCost} onChange={(e) => setHoldingForm({ ...holdingForm, avgCost: e.target.value })} />
+            <button type="submit">Save holding</button>
+          </form>
+        </section>
+      )}
+      <footer className="muted small">Market data: Yahoo Finance (may be delayed). Analysts: TradingView, Zacks, StockAnalysis, MarketBeat, TipRanks. Not investment advice.</footer>
+    </div>
+  );
+}
+
+function HistoryChart({ points, cost }: { points: { t: number; v: number }[]; cost: number }) {
+  const W = 720, H = 180;
+  const vs = points.map((p) => p.v);
+  let lo = Math.min(...vs, cost || Infinity), hi = Math.max(...vs, cost || -Infinity);
+  const pad = (hi - lo) * 0.08 || 1; lo -= pad; hi += pad;
+  const X = (i: number) => (i / (points.length - 1)) * W;
+  const Y = (v: number) => H - ((v - lo) / (hi - lo)) * H;
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto" }}>
+      {cost > 0 && <line x1={0} x2={W} y1={Y(cost)} y2={Y(cost)} stroke="#bc8cff" strokeDasharray="6 4" />}
+      <polyline points={points.map((p, i) => `${X(i)},${Y(p.v)}`).join(" ")} fill="none" stroke="#58a6ff" strokeWidth={2} />
+      <text x={4} y={14} fill="#8b949e" fontSize={12}>{fmt$(hi)}</text>
+      <text x={4} y={H - 4} fill="#8b949e" fontSize={12}>{fmt$(lo)}</text>
+      {cost > 0 && <text x={W - 130} y={Y(cost) - 6} fill="#bc8cff" fontSize={12}>cost basis {fmt$(cost)}</text>}
+    </svg>
+  );
+}
