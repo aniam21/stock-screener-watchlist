@@ -45,6 +45,20 @@ function Sparkline({ q, avgCost, showCost }: { q: QuoteX; avgCost: number | null
 }
 
 
+
+/** "18 Dec 2026" */
+const fmtDate = (ms: number) =>
+  new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+/** "today" / "5d ago" / "3mo ago" */
+function fmtAgo(ms: number): string {
+  const days = Math.floor((Date.now() - ms) / 86_400_000);
+  if (days <= 0) return "today";
+  if (days === 1) return "1d ago";
+  if (days < 60) return `${days}d ago`;
+  const months = Math.round(days / 30.44);
+  return months < 24 ? `${months}mo ago` : `${Math.round(days / 365.25)}y ago`;
+}
+
 /** Colour-coded direction pill, e.g. "▲ Buy". */
 function AnalystPill({ label, score }: { label: string | null; score: number | null }) {
   if (!label) return null;
@@ -421,10 +435,16 @@ export default function Dashboard({ userName, devMode }: { userName: string; dev
             {!insights ? <p className="muted">Analysts loading…</p> : (
               <>
                 <AnalystDirection insights={insights} price={selQuote?.price ?? null} />
+                <p className="muted small">Sources ordered by the date they posted, newest first.</p>
                 <div className="grid">
                   {insights.sources.map((s) => (
                     <div key={s.source} className="source">
                       <a href={s.url} target="_blank" rel="noreferrer">{s.source}</a>
+                      <div className="small" style={{ fontWeight: 600 }}>
+                        {s.postedAt != null
+                          ? <>{s.dateLabel ?? "Posted"} {fmtDate(s.postedAt)} <span className="muted">({fmtAgo(s.postedAt)})</span></>
+                          : <span className="muted">Date not published by source</span>}
+                      </div>
                       {s.available ? (
                         <>
                           <div style={{ margin: "4px 0" }}><AnalystPill label={s.consensus ?? "—"} score={s.score} /></div>
@@ -436,6 +456,30 @@ export default function Dashboard({ userName, devMode }: { userName: string; dev
                     </div>
                   ))}
                 </div>
+
+                {insights.actions?.length ? (
+                  <>
+                    <h3>Latest analyst ratings — newest first</h3>
+                    <ul className="analyst-actions">
+                      {[...insights.actions].sort((a, b) => b.date - a.date).map((a, i) => (
+                        <li key={i}>
+                          <span className="action-date">{fmtDate(a.date)} <span className="muted">({fmtAgo(a.date)})</span></span>
+                          <AnalystPill label={a.rating} score={a.score} />
+                          <span>{a.firm}{a.analyst ? <span className="muted"> · {a.analyst}</span> : null}</span>
+                          {a.action && <span className="muted small">{a.action}</span>}
+                          {a.target != null && (
+                            <span className="small">
+                              target {a.prevTarget != null && a.prevTarget !== a.target ? <>{fmt$(a.prevTarget)} → </> : null}{fmt$(a.target)}
+                            </span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="muted small">
+                      Individual ratings via <a href={insights.actions[0].url} target="_blank" rel="noreferrer">StockAnalysis</a>, ordered by the date each was posted.
+                    </p>
+                  </>
+                ) : null}
                 <h3>Next earnings (estimate)</h3>
                 {insights.earnings.length ? (
                   <ul>

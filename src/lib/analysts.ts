@@ -5,13 +5,16 @@
  * - TradingView scanner: works — consensus score, avg/high/low/median price
  *   target, next earnings date.
  * - Zacks quote feed: works — Zacks Rank (e.g. "2 - Buy"), expected reporting date.
- * - StockAnalysis / MarketBeat / TipRanks: bot-blocked (Cloudflare/403) from
- *   datacenter IPs. We still attempt them and degrade gracefully to
- *   "unavailable" + a source link, so they light up automatically if the
- *   deployment IP is allowed. Disagreements are shown side by side.
+ * - StockAnalysis forecast page: works from here (re-probed 2026-12-23) —
+ *   S&P Global consensus, avg/low/high targets, "price targets last
+ *   updated" date, and a Latest Forecasts table of individual dated
+ *   analyst actions (analyst, firm, rating, action, target, date).
+ * - MarketBeat / TipRanks: bot-blocked (403 / connection reset). We still
+ *   attempt them and degrade gracefully to "unavailable" + a source link.
+ * - Dates: Zacks feed carries an "updated" timestamp; TradingView scanner
+ *   publishes no rating date, so its card is labelled date-not-published
+ *   and sorts last. Dates are never invented.
  * - News: Yahoo Finance RSS per ticker.
- * Individual analyst rating actions were not reliably fetchable from any
- * free source, so they are not shown rather than fabricated.
  */
 
 import { labelForScore, overallDirection, scoreForLabel, type OverallDirection } from "./analystScore";
@@ -37,10 +40,29 @@ export interface AnalystSource {
   highTarget: number | null;
   lowTarget: number | null;
   note: string | null;
+  /** When the source says this rating/target was posted or last updated (ms), null if it publishes no date. */
+  postedAt: number | null;
+  /** What postedAt means for this source, e.g. "Price targets last updated". */
+  dateLabel: string | null;
+}
+export interface AnalystAction {
+  analyst: string;
+  firm: string;
+  rating: string;
+  score: number | null;
+  action: string | null;
+  target: number | null;
+  prevTarget: number | null;
+  /** Date the rating was posted (ms). */
+  date: number;
+  source: string;
+  url: string;
 }
 export interface Insights {
   ticker: string;
   sources: AnalystSource[];
+  /** Individual dated rating actions, newest first. */
+  actions: AnalystAction[];
   overall: OverallDirection | null;
   earnings: { date: number; source: string; url: string }[];
   news: { title: string; link: string; publishedAt: number | null; source: string }[];
@@ -49,7 +71,7 @@ export interface Insights {
 
 async function tradingView(ticker: string): Promise<{ src: AnalystSource; earnings: Insights["earnings"] }> {
   const url = `https://www.tradingview.com/symbols/${ticker}/forecast/`;
-  const base: AnalystSource = { source: "TradingView", url, available: false, consensus: null, score: null, avgTarget: null, highTarget: null, lowTarget: null, note: null };
+  const base: AnalystSource = { source: "TradingView", url, available: false, consensus: null, score: null, avgTarget: null, highTarget: null, lowTarget: null, note: null, postedAt: null, dateLabel: null };
   try {
     const res = await fetch("https://scanner.tradingview.com/america/scan", {
       method: "POST",
@@ -83,7 +105,7 @@ async function tradingView(ticker: string): Promise<{ src: AnalystSource; earnin
 
 async function zacks(ticker: string): Promise<{ src: AnalystSource; earnings: Insights["earnings"] }> {
   const url = `https://www.zacks.com/stock/quote/${ticker}`;
-  const base: AnalystSource = { source: "Zacks", url, available: false, consensus: null, score: null, avgTarget: null, highTarget: null, lowTarget: null, note: null };
+  const base: AnalystSource = { source: "Zacks", url, available: false, consensus: null, score: null, avgTarget: null, highTarget: null, lowTarget: null, note: null, postedAt: null, dateLabel: null };
   try {
     const res = await fetch(`https://quote-feed.zacks.com/index?t=${encodeURIComponent(ticker)}`, {
       headers: { "User-Agent": UA }, signal: AbortSignal.timeout(12000),
@@ -102,6 +124,8 @@ async function zacks(ticker: string): Promise<{ src: AnalystSource; earnings: In
         consensus: d.zacks_rank_text || null,
         score: rank != null ? ({ 1: 1, 2: 0.5, 3: 0, 4: -0.5, 5: -1 } as Record<number, number>)[rank] ?? scoreForLabel(d.zacks_rank_text) : scoreForLabel(d.zacks_rank_text),
         note: rank != null ? `Zacks Rank #${rank}` : null,
+        postedAt: d.updated && !Number.isNaN(Date.parse(d.updated)) ? Date.parse(d.updated) : null,
+        dateLabel: d.updated ? "Feed updated" : null,
       },
       earnings,
     };
@@ -110,9 +134,91 @@ async function zacks(ticker: string): Promise<{ src: AnalystSource; earnings: In
   }
 }
 
+
+const MONTHS: Record<string, number> = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 };
+function parseDateLabel(s: string): number | null {
+  const m = s.match(/(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* (\d{1,2}), (\d{4})/);
+  if (!m) return null;
+  return Date.UTC(Number(m[3]), MONTHS[m[1]], Number(m[2]));
+}
+const unescapeHtml = (s: string) =>
+  s.replace(/&amp;/g, "&").replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/&nbsp;/g, " ").trim();
+
+/** StockAnalysis forecast page: consensus + targets + dated individual actions. */
+async function stockAnalysis(ticker: string): Promise<{ src: AnalystSource; actions: AnalystAction[] }> {
+  const url = `https://stockanalysis.com/stocks/${ticker.toLowerCase()}/forecast/`;
+  const base: AnalystSource = { source: "StockAnalysis", url, available: false, consensus: null, score: null, avgTarget: null, highTarget: null, lowTarget: null, note: "Blocked for automated fetch — open the source link", postedAt: null, dateLabel: null };
+  try {
+    const res = await fetch(url, { headers: { "User-Agent": UA, Accept: "text/html" }, signal: AbortSignal.timeout(12000) });
+    if (!res.ok) return { src: base, actions: [] };
+    const html = await res.text();
+    if (/just a moment|cloudflare|are you a robot|captcha/i.test(html.slice(0, 4000))) return { src: base, actions: [] };
+
+    const consensus = html.match(/consensus rating of "([^"]+)"/)?.[1] ?? null;
+    const avg = html.match(/average price target of \$([\d,]+(?:\.\d+)?)/)?.[1];
+    const low = html.match(/lowest is \$([\d,]+(?:\.\d+)?)/)?.[1];
+    const high = html.match(/highest is \$([\d,]+(?:\.\d+)?)/)?.[1];
+    const analysts = html.match(/According to (\d+) analysts/)?.[1];
+    const targetsUpdated = html.match(/Price targets were last updated on ([A-Z][a-z]{2} \d{1,2}, \d{4})/)?.[1];
+    const pageUpdated = html.match(/Last updated:(?:<!--[^>]*-->|<[^>]+>|\s)*([A-Z][a-z]{2} \d{1,2}, \d{4})/)?.[1];
+    const updated = targetsUpdated ?? pageUpdated;
+
+    // Latest Forecasts table: one row per individual dated rating action.
+    const actions: AnalystAction[] = [];
+    const tableStart = html.indexOf("Latest Forecasts");
+    const tableEnd = html.indexOf("More Analyst Ratings", tableStart);
+    const table = tableStart >= 0 ? html.slice(tableStart, tableEnd > tableStart ? tableEnd : undefined) : "";
+    for (const rowMatch of table.matchAll(/<tr class="svelte-[^"]*"[^>]*>([\s\S]*?)<\/tr>/g)) {
+      const row = rowMatch[1];
+      const analyst = row.match(/analyst-name[^>]*title="([^"]+)"/)?.[1];
+      const firm = row.match(/desktop-only max-w-\[120px\][^>]*>([^<]+)</)?.[1];
+      const rating = row.match(/rounded-full[^>]*>([^<]+)<\/span>/)?.[1];
+      const dateText = row.match(/whitespace-nowrap align-middle[^>]*>([A-Z][a-z]{2} \d{1,2}, \d{4})</)?.[1];
+      if (!analyst || !rating || !dateText) continue;
+      const date = parseDateLabel(dateText);
+      if (date == null) continue;
+      const action = row.match(/desktop-only text-smaller[^>]*>(?:<!--[^>]*-->)*(?:<span[^>]*>)?([^<]+)/)?.[1]?.trim() || null;
+      const targetCell = row.match(/desktop-only min-w-\[80px\][^>]*>([\s\S]*?)<\/td>/)?.[1] ?? "";
+      const amounts = [...targetCell.matchAll(/\$([\d,]+(?:\.\d+)?)/g)].map((m) => Number(m[1].replace(/,/g, "")));
+      actions.push({
+        analyst: unescapeHtml(analyst),
+        firm: firm ? unescapeHtml(firm) : "",
+        rating: unescapeHtml(rating),
+        score: scoreForLabel(rating),
+        action: action ? unescapeHtml(action) : null,
+        target: amounts.length ? amounts[amounts.length - 1] : null,
+        prevTarget: amounts.length > 1 ? amounts[0] : null,
+        date,
+        source: "StockAnalysis",
+        url,
+      });
+    }
+    actions.sort((a, b) => b.date - a.date);
+
+    if (!consensus && !avg && !actions.length) {
+      return { src: { ...base, note: "Fetched, but no consensus could be parsed — open the source link" }, actions };
+    }
+    return {
+      src: {
+        ...base, available: true, consensus,
+        score: scoreForLabel(consensus),
+        avgTarget: avg ? Number(avg.replace(/,/g, "")) : null,
+        lowTarget: low ? Number(low.replace(/,/g, "")) : null,
+        highTarget: high ? Number(high.replace(/,/g, "")) : null,
+        note: analysts ? `${analysts} analysts polled by S&P Global` : null,
+        postedAt: updated ? parseDateLabel(updated) : null,
+        dateLabel: targetsUpdated ? "Price targets last updated" : pageUpdated ? "Last updated" : null,
+      },
+      actions,
+    };
+  } catch {
+    return { src: base, actions: [] };
+  }
+}
+
 /** Attempt a bot-protected source; parse a consensus/target if the page is served. */
 async function attemptedSource(source: string, url: string): Promise<AnalystSource> {
-  const base: AnalystSource = { source, url, available: false, consensus: null, score: null, avgTarget: null, highTarget: null, lowTarget: null, note: "Blocked for automated fetch — open the source link" };
+  const base: AnalystSource = { source, url, available: false, consensus: null, score: null, avgTarget: null, highTarget: null, lowTarget: null, note: "Blocked for automated fetch — open the source link", postedAt: null, dateLabel: null };
   try {
     const res = await fetch(url, { headers: { "User-Agent": UA, Accept: "text/html" }, signal: AbortSignal.timeout(10000) });
     if (!res.ok) return base;
@@ -155,15 +261,19 @@ export async function getInsights(ticker: string): Promise<Insights> {
     const [tv, zk, sa, mb, tr, nw] = await Promise.all([
       tradingView(ticker),
       zacks(ticker),
-      attemptedSource("StockAnalysis", `https://stockanalysis.com/stocks/${ticker}/forecast/`),
+      stockAnalysis(ticker),
       attemptedSource("MarketBeat", `https://www.marketbeat.com/stocks/NASDAQ/${ticker}/price-target/`),
       attemptedSource("TipRanks", `https://www.tipranks.com/stocks/${ticker.toLowerCase()}/forecast`),
       news(ticker),
     ]);
-    const sources = [tv.src, zk.src, sa, mb, tr];
+    // Newest posted first; sources that publish no date (or are unavailable) go last.
+      const sources = [tv.src, zk.src, sa.src, mb, tr].sort(
+      (a, b) => (b.postedAt ?? -Infinity) - (a.postedAt ?? -Infinity)
+    );
     return {
       ticker,
       sources,
+      actions: sa.actions,
       overall: overallDirection(sources),
       earnings: [...tv.earnings, ...zk.earnings],
       news: nw,

@@ -112,3 +112,8 @@ footer { margin: 20px 0; }
   .spectrum-src-label { font-size: 9.5px; }
   .target-scale { margin: 4px 26px 0; }
 }
+
+.analyst-actions { list-style: none; padding: 0; margin: 6px 0; }
+.analyst-actions li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 0; border-bottom: 1px solid #21262d; }
+.analyst-actions .action-date { font-weight: 600; white-space: nowrap; min-width: 128px; }
+@media (max-width: 560px) { .analyst-actions .action-date { min-width: 0; } }

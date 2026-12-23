@@ -8,6 +8,9 @@ export function scoreForLabel(label: string | null | undefined): number | null {
   if (l.includes("moderate buy") || l === "buy" || l.startsWith("2 -")) return 0.5;
   if (l.includes("moderate sell") || l === "sell" || l.startsWith("4 -")) return -0.5;
   if (l.includes("hold") || l.includes("neutral") || l.startsWith("3 -")) return 0;
+  if (l.includes("overweight") || l.includes("outperform") || l.includes("positive")) return 0.5;
+  if (l.includes("underweight") || l.includes("underperform") || l.includes("negative")) return -0.5;
+  if (l.includes("equal weight") || l.includes("market perform") || l.includes("sector perform") || l.includes("peer perform") || l.includes("in-line") || l.includes("inline")) return 0;
   if (l.includes("buy")) return 0.5;
   if (l.includes("sell")) return -0.5;
   return null;
