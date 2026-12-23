@@ -179,3 +179,42 @@ button:disabled { opacity: 0.4; cursor: default; }
 .alert-confirm-no:hover { background: rgba(248,81,73,0.14); }
 .alert-confirm-no:active { background: rgba(248,81,73,0.26); }
 .alert-confirm button:disabled { opacity: 0.4; }
+
+/* Portfolio analyst coverage: selector + aggregated feed */
+.pf-coverage { border-top: 1px solid #21262d; margin-top: 18px; padding-top: 14px; }
+.pf-h { margin: 16px 0 6px; font-size: 13.5px; color: #c9d1d9; }
+.pf-selector { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.pf-chip {
+  border-radius: 999px; padding: 3px 11px; font-size: 12.5px; font-weight: 600;
+  background: #161b22; border: 1px solid #30363d; color: #8b949e;
+  font-variant-numeric: tabular-nums;
+}
+.pf-chip:hover { background: #21262d; color: #e6edf3; }
+.pf-chip.active { background: rgba(31,111,235,0.18); border-color: #1f6feb; color: #79b8ff; }
+.pf-count { margin-left: 4px; }
+.pf-ticker {
+  background: #21262d; border: 1px solid #30363d; border-radius: 5px;
+  padding: 1px 7px; font-size: 12px; font-weight: 700; color: #e6edf3;
+  font-variant-numeric: tabular-nums;
+}
+.pf-ticker:hover { background: #30363d; border-color: #484f58; }
+.pf-feed .action-date { min-width: 118px; }
+.pf-consensus { display: flex; flex-direction: column; }
+.pf-cons-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
+  padding: 6px 0; border-bottom: 1px solid #21262d;
+}
+.pf-cons-row .mini-spectrum { margin: 0; width: 90px; }
+.pf-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 28px; }
+.pf-list { list-style: none; padding: 0; margin: 4px 0; }
+.pf-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 5px 0; border-bottom: 1px solid #21262d; }
+.pf-flag {
+  font-size: 11px; font-weight: 700; color: #f0b72f;
+  border: 1px solid rgba(210,153,34,0.5); background: rgba(210,153,34,0.1);
+  border-radius: 999px; padding: 0 8px; line-height: 1.6; white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .pf-cols { grid-template-columns: 1fr; }
+  .pf-feed .action-date { min-width: 0; }
+  .pf-cons-row .mini-spectrum { width: 70px; }
+}

@@ -176,6 +176,16 @@ export default function Dashboard({ userName, devMode }: { userName: string; dev
   const [holdingForm, setHoldingForm] = useState({ ticker: "", shares: "", avgCost: "" });
   const [openHolding, setOpenHolding] = useState<string | null>(null);
   const [history, setHistory] = useState<{ t: number; v: number }[]>([]);
+  // Portfolio analyst coverage: null = all holdings (default).
+  const [pfSelection, setPfSelection] = useState<string[] | null>(null);
+  const [pfInsights, setPfInsights] = useState<Record<string, Insights>>({});
+  const [pfLoading, setPfLoading] = useState<Record<string, boolean>>({});
+  const [pfErrors, setPfErrors] = useState<Record<string, string>>({});
+  const [pfShow, setPfShow] = useState(20);
+  const [pfSort, setPfSort] = useState<"upside" | "recent" | "ticker">("upside");
+  const [pfNonce, setPfNonce] = useState(0);
+  const pfCache = useRef(new Map<string, { at: number; data: Insights }>());
+  const pfInflight = useRef(new Set<string>());
   const alertsRef = useRef<Alert[]>([]);
   alertsRef.current = alerts;
 
@@ -255,6 +265,86 @@ export default function Dashboard({ userName, devMode }: { userName: string; dev
       .catch(() => setHistory([]));
   }, [holdings, api]);
 
+  // Restore persisted portfolio selection (tickers validated against holdings when used).
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem("pf-analyst-selection");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length && parsed.every((x) => typeof x === "string")) setPfSelection(parsed);
+      }
+    } catch { /* ignore */ }
+  }, []);
+
+  const holdingTickers = useMemo(() => holdings.map((h) => h.ticker), [holdings]);
+  const pfSelected = useMemo(
+    () => (pfSelection === null ? holdingTickers : holdingTickers.filter((t) => pfSelection.includes(t))),
+    [pfSelection, holdingTickers]
+  );
+  const pfAllSelected = pfSelection === null || pfSelected.length === holdingTickers.length;
+
+  const setPfSel = useCallback((sel: string[] | null) => {
+    setPfSelection(sel);
+    setPfShow(20);
+    try {
+      if (sel === null) localStorage.removeItem("pf-analyst-selection");
+      else localStorage.setItem("pf-analyst-selection", JSON.stringify(sel));
+    } catch { /* ignore */ }
+  }, []);
+
+  const togglePfTicker = (t: string) => {
+    if (pfSelection === null) { setPfSel([t]); return; } // narrow from All to this stock
+    const next = pfSelection.includes(t) ? pfSelection.filter((x) => x !== t) : [...pfSelection, t];
+    if (!next.length || holdingTickers.every((x) => next.includes(x))) setPfSel(null);
+    else setPfSel(next);
+  };
+
+  // Fetch insights for selected portfolio tickers: client cache (30m) + dedup + max 3 concurrent.
+  // Server also caches per ticker (6h), so this stays gentle on sources.
+  useEffect(() => {
+    if (tab !== "portfolio" || !pfSelected.length) return;
+    const want = pfSelected.filter((t) => {
+      const hit = pfCache.current.get(t);
+      if (hit && Date.now() - hit.at < 30 * 60_000) {
+        if (!pfInsights[t]) setPfInsights((p) => ({ ...p, [t]: hit.data }));
+        return false;
+      }
+      return !pfInflight.current.has(t);
+    });
+    if (!want.length) return;
+    let cancelled = false;
+    const queue = [...want];
+    const worker = async () => {
+      while (queue.length && !cancelled) {
+        const t = queue.shift() as string;
+        pfInflight.current.add(t);
+        setPfLoading((p) => ({ ...p, [t]: true }));
+        try {
+          const data = (await api(`/api/insights?ticker=${t}`)) as Insights;
+          pfCache.current.set(t, { at: Date.now(), data });
+          if (!cancelled) {
+            setPfInsights((p) => ({ ...p, [t]: data }));
+            setPfErrors((p) => { const n = { ...p }; delete n[t]; return n; });
+          }
+        } catch (e) {
+          if (!cancelled) setPfErrors((p) => ({ ...p, [t]: e instanceof Error ? e.message : "Failed to load" }));
+        } finally {
+          pfInflight.current.delete(t);
+          if (!cancelled) setPfLoading((p) => ({ ...p, [t]: false }));
+        }
+      }
+    };
+    void Promise.all([worker(), worker(), worker()]);
+    return () => { cancelled = true; };
+    // pfInsights intentionally excluded: cache check above seeds state without refetching.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, pfSelected, pfNonce, api]);
+
+  const refreshPf = () => {
+    for (const t of pfSelected) pfCache.current.delete(t);
+    setPfNonce((n) => n + 1);
+  };
+
   const holdingOf = (t: string) => holdings.find((h) => h.ticker === t);
   const selQuote = quotes[selected];
 
@@ -294,6 +384,46 @@ export default function Dashboard({ userName, devMode }: { userName: string; dev
       return (typeof va === "string" ? va.localeCompare(vb as string) : (va as number) - (vb as number)) * sort.dir;
     });
   }, [watchlist, quotes, sort]);
+
+  // --- Portfolio analyst coverage (selected stocks) ---
+  const pfFeed = useMemo(() => {
+    const rows = pfSelected.flatMap((t) =>
+      (pfInsights[t]?.actions ?? []).map((a) => ({ ...a, ticker: t }))
+    );
+    return rows.sort((a, b) => b.date - a.date);
+  }, [pfSelected, pfInsights]);
+
+  const pfConsensus = useMemo(() => {
+    const rows = pfSelected.map((t) => {
+      const ins = pfInsights[t];
+      const price = quotes[t]?.price ?? null;
+      const avgTarget = ins?.sources.find((s) => s.available && s.avgTarget != null)?.avgTarget
+        ?? quotes[t]?.analyst?.avgTarget ?? null;
+      const upside = avgTarget != null && price ? ((avgTarget - price) / price) * 100 : null;
+      const latest = ins?.actions?.length ? Math.max(...ins.actions.map((a) => a.date)) : null;
+      return { t, price, overall: ins?.overall ?? null, avgTarget, upside, latest };
+    });
+    if (pfSort === "upside") rows.sort((a, b) => (b.upside ?? -Infinity) - (a.upside ?? -Infinity));
+    else if (pfSort === "recent") rows.sort((a, b) => (b.latest ?? -Infinity) - (a.latest ?? -Infinity));
+    else rows.sort((a, b) => a.t.localeCompare(b.t));
+    return rows;
+  }, [pfSelected, pfInsights, quotes, pfSort]);
+
+  const pfEarnings = useMemo(() => {
+    const now = Date.now() - 86_400_000;
+    return pfSelected
+      .map((t) => {
+        const dates = (pfInsights[t]?.earnings ?? []).filter((e) => e.date >= now).sort((a, b) => a.date - b.date);
+        return dates.length ? { t, date: dates[0].date, sources: dates.length, url: dates[0].url } : null;
+      })
+      .filter((x): x is NonNullable<typeof x> => x != null)
+      .sort((a, b) => a.date - b.date);
+  }, [pfSelected, pfInsights]);
+
+  const pfTargetWatch = useMemo(
+    () => pfConsensus.filter((r) => r.upside != null && r.upside <= 5),
+    [pfConsensus]
+  );
 
   const triggered = alerts.filter((a) => a.triggeredAt);
   const initialCount = Math.max(10, Math.round((ZOOMS.find(([z]) => z === zoom)?.[1] ?? 365) * (BARS_PER_DAY[tf] ?? 1)));
@@ -627,6 +757,136 @@ export default function Dashboard({ userName, devMode }: { userName: string; dev
                 </tbody>
               </table>
             </>
+          )}
+          {holdings.length > 0 && (
+            <div className="pf-coverage">
+              <div className="row spread wrapflex" style={{ marginBottom: 0 }}>
+                <h3 style={{ margin: 0 }}>Analyst coverage</h3>
+                <button className="chip" onClick={refreshPf} disabled={pfSelected.some((t) => pfLoading[t])}>
+                  {pfSelected.some((t) => pfLoading[t]) ? "Loading…" : "Refresh"}
+                </button>
+              </div>
+              <p className="muted small" style={{ margin: "4px 0 8px" }}>
+                Pick which portfolio stocks to include — ratings, consensus, earnings and target watch below follow the selection.
+              </p>
+              <div className="pf-selector" role="group" aria-label="Select portfolio stocks">
+                <button className={pfAllSelected ? "pf-chip active" : "pf-chip"} onClick={() => setPfSel(null)}>All</button>
+                {holdingTickers.map((t) => (
+                  <button key={t} aria-pressed={!pfAllSelected && pfSelected.includes(t)}
+                    className={!pfAllSelected && pfSelected.includes(t) ? "pf-chip active" : "pf-chip"}
+                    onClick={() => togglePfTicker(t)}>{t}</button>
+                ))}
+                <span className="muted small pf-count">{pfSelected.length} of {holdingTickers.length} selected</span>
+              </div>
+
+              <h4 className="pf-h">Latest analyst ratings</h4>
+              {pfFeed.length ? (
+                <>
+                  <ul className="analyst-actions pf-feed">
+                    {pfFeed.slice(0, pfShow).map((a, i) => {
+                      const price = quotes[a.ticker]?.price;
+                      const upside = a.target != null && price ? ((a.target - price) / price) * 100 : null;
+                      return (
+                        <li key={`${a.ticker}-${a.date}-${a.firm}-${i}`}>
+                          <span className="action-date">{fmtDate(a.date)} <span className="muted">({fmtAgo(a.date)})</span></span>
+                          <button className="pf-ticker" title={`Open ${a.ticker} chart`}
+                            onClick={() => { setSelected(a.ticker); setTab("dashboard"); }}>{a.ticker}</button>
+                          <AnalystPill label={a.rating} score={a.score} />
+                          <span>{a.firm}{a.analyst ? <span className="muted"> · {a.analyst}</span> : null}</span>
+                          {a.action && <span className="muted small">{a.action}</span>}
+                          {a.target != null && (
+                            <span className="small">
+                              target {a.prevTarget != null && a.prevTarget !== a.target ? <>{fmt$(a.prevTarget)} → </> : null}{fmt$(a.target)}
+                              {upside != null && <> (<span className={cls(upside)}>{fmtPct(upside)}</span>)</>}
+                            </span>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  {pfFeed.length > pfShow && (
+                    <button className="chip" onClick={() => setPfShow((n) => n + 20)}>
+                      Show more ({pfFeed.length - pfShow} older)
+                    </button>
+                  )}
+                </>
+              ) : (
+                <p className="muted small">
+                  {pfSelected.some((t) => pfLoading[t]) ? "Loading analyst ratings…" : "No dated analyst ratings found for the selected stocks."}
+                </p>
+              )}
+              {pfSelected.filter((t) => !pfLoading[t] && (pfErrors[t] || (pfInsights[t] && !pfInsights[t].actions?.length))).map((t) => (
+                <p key={t} className="muted small" style={{ margin: "2px 0" }}>
+                  {t}: {pfErrors[t] ? `couldn't load (${pfErrors[t]})` : "no individual dated ratings published by the source"}
+                </p>
+              ))}
+
+              <div className="row spread wrapflex" style={{ marginBottom: 0 }}>
+                <h4 className="pf-h">Consensus snapshot</h4>
+                <span className="row" style={{ gap: 4 }}>
+                  {(["upside", "recent", "ticker"] as const).map((k) => (
+                    <button key={k} className={pfSort === k ? "chip active" : "chip"} onClick={() => setPfSort(k)}>
+                      {k === "upside" ? "Upside" : k === "recent" ? "Latest rating" : "Ticker"}
+                    </button>
+                  ))}
+                </span>
+              </div>
+              <div className="pf-consensus">
+                {pfConsensus.map((r) => (
+                  <div key={r.t} className="pf-cons-row">
+                    <button className="pf-ticker" title={`Open ${r.t} chart`}
+                      onClick={() => { setSelected(r.t); setTab("dashboard"); }}>{r.t}</button>
+                    {r.overall ? <AnalystPill label={r.overall.label} score={r.overall.score} />
+                      : <span className="muted small">{pfLoading[r.t] ? "loading…" : "no consensus"}</span>}
+                    <MiniSpectrum score={r.overall?.score ?? null} />
+                    <span className="small">
+                      {r.avgTarget != null ? <>target {fmt$(r.avgTarget)}{r.upside != null && <> (<span className={cls(r.upside)}>{fmtPct(r.upside)}</span>)</>}</> : <span className="muted">no target</span>}
+                    </span>
+                    <span className="muted small">{r.latest ? `latest ${fmtDate(r.latest)} (${fmtAgo(r.latest)})` : "no dated rating"}</span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="pf-cols">
+                <div>
+                  <h4 className="pf-h">Upcoming earnings</h4>
+                  {pfEarnings.length ? (
+                    <ul className="pf-list">
+                      {pfEarnings.map((e) => {
+                        const days = Math.ceil((e.date - Date.now()) / 86_400_000);
+                        return (
+                          <li key={e.t}>
+                            <button className="pf-ticker" onClick={() => { setSelected(e.t); setTab("dashboard"); }}>{e.t}</button>
+                            <span>{new Date(e.date).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}</span>
+                            <span className="muted small">{days <= 0 ? "today" : days === 1 ? "tomorrow" : `in ${days}d`}{e.sources > 1 ? " · sources may differ" : ""}</span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : <p className="muted small">{pfSelected.some((t) => pfLoading[t]) ? "Loading…" : "No upcoming earnings estimates for the selected stocks."}</p>}
+                </div>
+                <div>
+                  <h4 className="pf-h">Target watch</h4>
+                  {pfTargetWatch.length ? (
+                    <ul className="pf-list">
+                      {pfTargetWatch.map((r) => (
+                        <li key={r.t}>
+                          <button className="pf-ticker" onClick={() => { setSelected(r.t); setTab("dashboard"); }}>{r.t}</button>
+                          <span className="small">
+                            {fmt$(r.price)} vs avg target {fmt$(r.avgTarget)}{" "}
+                            <span className={cls(r.upside ?? 0)}>({fmtPct(r.upside)})</span>
+                          </span>
+                          <span className="pf-flag">{(r.upside ?? 0) < 0 ? "above target" : "near target"}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : <p className="muted small">No selected stock is within 5% of its average analyst target.</p>}
+                </div>
+              </div>
+              <p className="muted small" style={{ marginTop: 10 }}>
+                Individual ratings via StockAnalysis, newest first, dates as published. Overall direction is a plain average of available sources, which count different analysts over different windows. Not investment advice.
+              </p>
+            </div>
           )}
           <h3>Add / update holding</h3>
           <form className="row wrapflex" onSubmit={(e) => { e.preventDefault(); act(async () => {
