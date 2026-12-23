@@ -1101,6 +1101,13 @@ export default function Chart({
     }
   }
   const fpBtn = (p: number) => p.toFixed(p >= 1 ? 2 : p >= 0.1 ? 3 : 4);
+  // edge alert button: 22px tall, centred on the cursor price, clamped
+  // inside the price plot (its CSS right offset keeps it left of the axis)
+  const edgeMainH = canvasH - 24 - panels * 88;
+  const edgePriceH = edgeMainH - (ind.volume ? edgeMainH * 0.14 : 0);
+  const edgeTop = edgeBtn
+    ? Math.min(Math.max(edgeBtn.y - 11, 1), Math.max(1, edgePriceH - 23))
+    : 1;
 
   return (
     <div>
@@ -1196,7 +1203,7 @@ export default function Chart({
         {edgeBtn && !alertDrag && onCreateAlert && (
           <button
             className="edge-alert-btn"
-            style={{ top: Math.max(1, edgeBtn.y - 11) }}
+            style={{ top: edgeTop }}
             title={`Set price alert at ${fpBtn(edgeBtn.price)}`}
             aria-label={`Set price alert at ${edgeBtn.price.toFixed(2)}`}
             onPointerDown={(e) => e.stopPropagation()}

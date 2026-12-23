@@ -134,15 +134,21 @@ footer { margin: 20px 0; }
 .tool-sep { width: 1px; align-self: stretch; background: #30363d; margin: 2px 2px; }
 .tool-btn { min-width: 36px; font-size: 15px; padding: 5px 8px; }
 button:disabled { opacity: 0.4; cursor: default; }
-/* Edge button: set an alert at the cursor price, on the price axis */
+/* Edge button: set an alert at the cursor price. Sits right at the
+   plot's right edge, immediately LEFT of the 64px price axis
+   (right: 68px = 64 axis + 4 gap) so it never covers the axis
+   price tags (crosshair / last price / alert labels). */
 .edge-alert-btn {
-  position: absolute; right: 6px; z-index: 20;
-  height: 22px; padding: 0 7px;
-  display: inline-flex; align-items: center; gap: 3px;
+  position: absolute; right: 68px; z-index: 20;
+  height: 22px; padding: 0 6px;
+  display: inline-flex; align-items: center; gap: 2px;
   background: rgba(22,27,34,0.94); border: 1px solid rgba(210,153,34,0.55);
   color: #f0b72f; border-radius: 5px;
   box-shadow: 0 2px 8px rgba(0,0,0,0.45);
 }
+/* larger touch target than the visual, extended left/up/down only —
+   never over the axis, so axis tags stay readable and clickable */
+.edge-alert-btn::after { content: ""; position: absolute; inset: -7px 0 -7px -7px; }
 .edge-alert-btn:hover { background: #21262d; border-color: #d29922; }
 .edge-alert-plus { font-size: 13px; font-weight: 600; line-height: 1; }
 
