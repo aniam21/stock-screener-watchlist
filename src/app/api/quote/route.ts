@@ -18,9 +18,11 @@ export async function GET(req: Request) {
         const zk = insights?.sources.find((s) => s.source === "Zacks");
         return {
           ...quote,
-          analyst: tv?.available || zk?.available
+          analyst: insights?.overall || tv?.available || zk?.available
             ? {
-                consensus: tv?.consensus ?? zk?.consensus ?? null,
+                consensus: insights?.overall?.label ?? tv?.consensus ?? zk?.consensus ?? null,
+                score: insights?.overall?.score ?? tv?.score ?? zk?.score ?? null,
+                sourceCount: insights?.overall?.sourceCount ?? 0,
                 avgTarget: tv?.avgTarget ?? null,
                 highTarget: tv?.highTarget ?? null,
                 lowTarget: tv?.lowTarget ?? null,

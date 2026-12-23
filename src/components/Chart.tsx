@@ -17,6 +17,7 @@ export default function Chart({
   initialCount: number; height?: number; resetKey: string;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const cursorRef = useRef<{ x: number; y: number } | null>(null);
   const viewRef = useRef<View>({ start: 0, count: 60, priceScale: 1, priceShift: 0 });
   const drawRef = useRef<() => void>(() => {});
 
@@ -124,6 +125,60 @@ export default function Chart({
         ctx.beginPath(); ctx.moveTo(0, y(last.c)); ctx.lineTo(plotW, y(last.c)); ctx.stroke();
         ctx.setLineDash([]);
       }
+
+      // cursor crosshair + readout (date/time + OHLC, small, top-left)
+      const cur = cursorRef.current;
+      if (cur && cur.x >= 0 && cur.x <= plotW && cur.y >= 0 && cur.y <= plotH) {
+        const idx = Math.min(candles.length - 1, Math.max(0, Math.floor(view.start + (cur.x / plotW) * view.count)));
+        const c = candles[idx];
+        if (c) {
+          const cx = x(idx - start);
+          const cy = Math.min(cur.y, priceH);
+          ctx.strokeStyle = "rgba(139,148,158,0.45)"; ctx.setLineDash([4, 4]);
+          ctx.beginPath(); ctx.moveTo(cx, 0); ctx.lineTo(cx, plotH); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(0, cy); ctx.lineTo(plotW, cy); ctx.stroke();
+          ctx.setLineDash([]);
+          // cursor price tag on the price axis
+          const cursorPrice = lo + ((priceH - cy) / priceH) * (hi - lo);
+          const tag = cursorPrice.toFixed(cursorPrice < 10 ? 3 : 2);
+          ctx.font = "11px system-ui";
+          ctx.fillStyle = "#30363d";
+          ctx.fillRect(plotW + 2, cy - 9, AXIS_R - 4, 18);
+          ctx.fillStyle = "#e6edf3"; ctx.textBaseline = "middle";
+          ctx.fillText(tag, plotW + 6, cy);
+
+          const d = new Date(c.t * 1000);
+          const step = candles.length > 1 ? candles[1].t - candles[0].t : 86400;
+          const dateLabel = d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })
+            + (step < 86400 ? " " + d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false }) : "")
+            + (c.ext ? " · ext" : "");
+          const fp = (p: number) => p.toFixed(p < 10 ? 3 : 2);
+          const up = c.c >= c.o;
+          const segments: [string, string, boolean][] = plotW < 520
+            ? [[dateLabel + "  ", "#8b949e", false], ["C " + fp(c.c), up ? "#3fb950" : "#f85149", true]]
+            : [
+                [dateLabel + "  ", "#8b949e", false],
+                [`O ${fp(c.o)}  H ${fp(c.h)}  L ${fp(c.l)}  `, "#c9d1d9", false],
+                ["C " + fp(c.c), up ? "#3fb950" : "#f85149", true],
+              ];
+          const font = (bold: boolean) => `${bold ? "600 " : ""}11.5px system-ui`;
+          let textW = 0;
+          for (const [text, , bold] of segments) { ctx.font = font(bold); textW += ctx.measureText(text).width; }
+          const padX = 8, boxH = 22, boxX = 8, boxY = 8;
+          ctx.fillStyle = "rgba(13,17,23,0.78)";
+          ctx.strokeStyle = "rgba(48,54,61,0.9)";
+          ctx.beginPath();
+          ctx.roundRect(boxX, boxY, textW + padX * 2, boxH, 6);
+          ctx.fill(); ctx.stroke();
+          let tx = boxX + padX;
+          ctx.textBaseline = "middle";
+          for (const [text, color, bold] of segments) {
+            ctx.font = font(bold); ctx.fillStyle = color;
+            ctx.fillText(text, tx, boxY + boxH / 2 + 0.5);
+            tx += ctx.measureText(text).width;
+          }
+        }
+      }
     }
     drawRef.current = draw;
     draw();
@@ -142,6 +197,7 @@ export default function Chart({
       v.priceScale = Math.min(Math.max(v.priceScale, 0.2), 8);
     };
     const onDown = (e: PointerEvent) => {
+      cursorRef.current = { x: e.offsetX, y: e.offsetY };
       canvas.setPointerCapture(e.pointerId);
       pointers.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
       if (pointers.size === 2) {
@@ -155,7 +211,8 @@ export default function Chart({
       }
     };
     const onMove = (e: PointerEvent) => {
-      if (!pointers.has(e.pointerId)) return;
+      cursorRef.current = { x: e.offsetX, y: e.offsetY };
+      if (!pointers.has(e.pointerId)) { draw(); return; } // hover readout
       pointers.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
       const v = viewRef.current;
       if (pointers.size === 2 && pinchDist > 0) {
@@ -179,7 +236,12 @@ export default function Chart({
       }
       clamp(); draw();
     };
-    const onUp = (e: PointerEvent) => { pointers.delete(e.pointerId); if (!pointers.size) drag = null; };
+    const onUp = (e: PointerEvent) => {
+      pointers.delete(e.pointerId);
+      if (!pointers.size) drag = null;
+      if (e.pointerType !== "mouse") { cursorRef.current = null; draw(); }
+    };
+    const onLeave = () => { cursorRef.current = null; draw(); };
     const onWheel = (e: WheelEvent) => {
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
@@ -190,6 +252,7 @@ export default function Chart({
     canvas.addEventListener("pointermove", onMove);
     canvas.addEventListener("pointerup", onUp);
     canvas.addEventListener("pointercancel", onUp);
+    canvas.addEventListener("pointerleave", onLeave);
     canvas.addEventListener("wheel", onWheel, { passive: false });
     return () => {
       ro.disconnect();
@@ -197,6 +260,7 @@ export default function Chart({
       canvas.removeEventListener("pointermove", onMove);
       canvas.removeEventListener("pointerup", onUp);
       canvas.removeEventListener("pointercancel", onUp);
+      canvas.removeEventListener("pointerleave", onLeave);
       canvas.removeEventListener("wheel", onWheel);
     };
   }, [candles, avgCost, showCost]);

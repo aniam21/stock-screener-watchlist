@@ -3,10 +3,11 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { signOut } from "next-auth/react";
 import Chart from "./Chart";
 import type { Alert, Candle, Holding, Quote } from "@/lib/types";
-import type { Insights } from "@/lib/analysts";
+import type { AnalystSource, Insights } from "@/lib/analysts";
+import { arrowForScore, colorForScore, spectrumPct } from "@/lib/analystScore";
 
 type QuoteX = Quote & {
-  analyst: { consensus: string | null; avgTarget: number | null; highTarget: number | null; lowTarget: number | null; upsidePct: number | null } | null;
+  analyst: { consensus: string | null; score: number | null; sourceCount: number; avgTarget: number | null; highTarget: number | null; lowTarget: number | null; upsidePct: number | null } | null;
 };
 const TFS = ["15m", "30m", "1h", "4h", "1D", "1W", "1M"] as const;
 const ZOOMS: [string, number][] = [["1D", 1], ["1W", 7], ["1M", 30], ["3M", 91], ["6M", 182], ["1Y", 365], ["5Y", 1826], ["Max", 36500]];
@@ -40,6 +41,103 @@ function Sparkline({ q, avgCost, showCost }: { q: QuoteX; avgCost: number | null
       <polyline points={line((p) => !p.ext)} fill="none" stroke={up ? "#2ea043" : "#f85149"} strokeWidth={1.6} />
       <polyline points={line((p) => p.ext)} fill="none" stroke="#8b949e" strokeWidth={1.6} strokeDasharray="3 2" />
     </svg>
+  );
+}
+
+
+/** Colour-coded direction pill, e.g. "▲ Buy". */
+function AnalystPill({ label, score }: { label: string | null; score: number | null }) {
+  if (!label) return null;
+  const c = score != null ? colorForScore(score) : "#8b949e";
+  return (
+    <span className="analyst-pill" style={{ color: c, borderColor: c, background: `${c}22` }}>
+      {score != null ? `${arrowForScore(score)} ` : ""}{label}
+    </span>
+  );
+}
+
+/** Mini Strong Sell → Strong Buy spectrum with a marker at the score. */
+function MiniSpectrum({ score }: { score: number | null }) {
+  if (score == null) return null;
+  return (
+    <div className="mini-spectrum" title={`Analyst direction ${score.toFixed(2)} (−1 Strong Sell … +1 Strong Buy)`}>
+      <div className="spectrum-track" />
+      <div className="spectrum-marker" style={{ left: `${spectrumPct(score)}%`, background: colorForScore(score) }} />
+    </div>
+  );
+}
+
+/** Big overall-direction visual: spectrum, overall marker, per-source markers. */
+function AnalystDirection({ insights, price }: { insights: Insights; price: number | null }) {
+  const overall = insights.overall;
+  const scored = insights.sources.filter((s) => s.available && s.score != null);
+  const targetSrc = insights.sources.find((s) => s.available && s.avgTarget != null);
+  if (!overall && !targetSrc) return null;
+  return (
+    <div className="analyst-direction">
+      {overall && (
+        <>
+          <div className="row wrapflex" style={{ margin: "2px 0 6px" }}>
+            <span className="muted small">Overall analyst direction</span>
+            <strong style={{ fontSize: 26, color: colorForScore(overall.score) }}>
+              {arrowForScore(overall.score)} {overall.label}
+            </strong>
+            <span className="muted small">average of {overall.sourceCount} source{overall.sourceCount === 1 ? "" : "s"} · score {overall.score.toFixed(2)} (−1…+1)</span>
+          </div>
+          <div className="spectrum">
+            <div className="spectrum-track big" />
+            {scored.map((s) => (
+              <div key={s.source} className="spectrum-src" style={{ left: `${spectrumPct(s.score as number)}%` }}
+                title={`${s.source}: ${s.consensus ?? ""} (${(s.score as number).toFixed(2)})`}>
+                <div className="spectrum-src-dot" style={{ background: colorForScore(s.score as number) }} />
+                <div className="spectrum-src-label" style={{ color: colorForScore(s.score as number) }}>{s.source}</div>
+              </div>
+            ))}
+            <div className="spectrum-overall" style={{ left: `${spectrumPct(overall.score)}%`, borderColor: colorForScore(overall.score) }} />
+          </div>
+          <div className="spectrum-scale">
+            <span style={{ color: "#f85149" }}>Strong Sell</span><span style={{ color: "#f0883e" }}>Sell</span>
+            <span style={{ color: "#d29922" }}>Neutral</span><span style={{ color: "#7ee787" }}>Buy</span>
+            <span style={{ color: "#3fb950" }}>Strong Buy</span>
+          </div>
+          <p className="muted small" style={{ margin: "4px 0 10px" }}>
+            Each dot is one source — sources count different analysts over different windows, so they can disagree; the ring is their average.
+          </p>
+        </>
+      )}
+      {targetSrc && price != null && <TargetScale src={targetSrc} price={price} />}
+    </div>
+  );
+}
+
+/** Current price vs low / average / high analyst target on one scale. */
+function TargetScale({ src, price }: { src: AnalystSource; price: number }) {
+  const avg = src.avgTarget as number;
+  const lo = src.lowTarget ?? avg, hi = src.highTarget ?? avg;
+  const min = Math.min(lo, price), max = Math.max(hi, price);
+  const pad = (max - min) * 0.06 || 1;
+  const X = (v: number) => ((v - (min - pad)) / (max - min + 2 * pad)) * 100;
+  const upside = ((avg - price) / price) * 100;
+  const mark = (v: number, label: string, color: string, top: boolean) => (
+    <div className="target-mark" style={{ left: `${X(v)}%` }} title={`${label} ${fmt$(v)}`}>
+      <div className="target-tick" style={{ background: color }} />
+      <div className={top ? "target-label top" : "target-label"} style={{ color }}>{label}<br />{fmt$(v)}</div>
+    </div>
+  );
+  return (
+    <div style={{ margin: "6px 0 14px" }}>
+      <div className="row wrapflex" style={{ margin: "0 0 2px" }}>
+        <span className="muted small">Price vs {src.source} target</span>
+        <strong className={cls(upside)}>{fmtPct(upside)} to avg target</strong>
+      </div>
+      <div className="target-scale">
+        <div className="target-range" style={{ left: `${X(lo)}%`, width: `${Math.max(1, X(hi) - X(lo))}%` }} />
+        {mark(lo, "Low", "#8b949e", false)}
+        {mark(avg, "Avg target", upside >= 0 ? "#3fb950" : "#f85149", true)}
+        {mark(hi, "High", "#8b949e", false)}
+        {mark(price, "Now", "#e6edf3", true)}
+      </div>
+    </div>
   );
 }
 
@@ -270,7 +368,11 @@ export default function Dashboard({ userName, devMode }: { userName: string; dev
                     <td>{q?.analyst?.upsidePct != null ? <span className={cls(q.analyst.upsidePct)}>{fmtPct(q.analyst.upsidePct)}</span> : "—"}</td>
                     <td>{q && <Sparkline q={q} avgCost={holdingOf(t)?.avgCost ?? null} showCost={showCost} />}</td>
                     <td className="small">
-                      {q?.analyst ? <>{q.analyst.consensus ?? ""}{q.analyst.avgTarget ? <div className="muted">target {fmt$(q.analyst.avgTarget)} ({fmt$(q.analyst.lowTarget)}–{fmt$(q.analyst.highTarget)})</div> : null}</> : <span className="muted">Analysts loading…</span>}
+                      {q?.analyst ? <>
+                        <AnalystPill label={q.analyst.consensus} score={q.analyst.score} />
+                        <MiniSpectrum score={q.analyst.score} />
+                        {q.analyst.avgTarget ? <div className="muted small">target {fmt$(q.analyst.avgTarget)} ({fmt$(q.analyst.lowTarget)}–{fmt$(q.analyst.highTarget)})</div> : null}
+                      </> : <span className="muted">Analysts loading…</span>}
                     </td>
                     <td className="row" onClick={(e) => e.stopPropagation()}>
                       <button title="Price alert" onClick={() => setAlertForm({ ticker: t, direction: "above", price: q ? q.price.toFixed(2) : "" })}>🔔</button>
@@ -318,13 +420,15 @@ export default function Dashboard({ userName, devMode }: { userName: string; dev
             <h2>{selected} — analysts, earnings, news</h2>
             {!insights ? <p className="muted">Analysts loading…</p> : (
               <>
+                <AnalystDirection insights={insights} price={selQuote?.price ?? null} />
                 <div className="grid">
                   {insights.sources.map((s) => (
                     <div key={s.source} className="source">
                       <a href={s.url} target="_blank" rel="noreferrer">{s.source}</a>
                       {s.available ? (
                         <>
-                          <div><strong>{s.consensus ?? "—"}</strong></div>
+                          <div style={{ margin: "4px 0" }}><AnalystPill label={s.consensus ?? "—"} score={s.score} /></div>
+                          <MiniSpectrum score={s.score} />
                           {s.avgTarget != null && <div className="small">Avg target {fmt$(s.avgTarget)}{s.lowTarget != null && <> · range {fmt$(s.lowTarget)}–{fmt$(s.highTarget)}</>}</div>}
                           {s.note && <div className="muted small">{s.note}</div>}
                         </>
@@ -439,7 +543,8 @@ export default function Dashboard({ userName, devMode }: { userName: string; dev
                           Avg cost {fmt$(r.h.avgCost)} · cost basis {fmt$(r.cost)} · per-share gain {r.h.avgCost != null ? fmt$(r.price - r.h.avgCost) : "—"}
                           {r.h.avgCost != null && <> · break-even distance {fmtPct(((r.h.avgCost - r.price) / r.price) * 100)}</>}
                           {" "}· day range {fmt$(r.q?.dayLow)}–{fmt$(r.q?.dayHigh)} · 52-week {fmt$(r.q?.fiftyTwoWeekLow)}–{fmt$(r.q?.fiftyTwoWeekHigh)}
-                          {r.q?.analyst?.avgTarget != null && <> · analyst target {fmt$(r.q.analyst.avgTarget)} ({fmtPct(r.q.analyst.upsidePct)} upside)</>}
+                          {r.q?.analyst && <> · analysts <AnalystPill label={r.q.analyst.consensus} score={r.q.analyst.score} /></>}
+                          {r.q?.analyst?.avgTarget != null && <> · target {fmt$(r.q.analyst.avgTarget)} (<span className={cls(r.q.analyst.upsidePct ?? 0)}>{fmtPct(r.q.analyst.upsidePct)} upside</span>)</>}
                         </td></tr>
                       )}
                     </Fragment>
@@ -470,18 +575,43 @@ export default function Dashboard({ userName, devMode }: { userName: string; dev
 
 function HistoryChart({ points, cost }: { points: { t: number; v: number }[]; cost: number }) {
   const W = 720, H = 180;
+  const [hover, setHover] = useState<number | null>(null);
   const vs = points.map((p) => p.v);
   let lo = Math.min(...vs, cost || Infinity), hi = Math.max(...vs, cost || -Infinity);
   const pad = (hi - lo) * 0.08 || 1; lo -= pad; hi += pad;
   const X = (i: number) => (i / (points.length - 1)) * W;
   const Y = (v: number) => H - ((v - lo) / (hi - lo)) * H;
+  const onMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const frac = (e.clientX - rect.left) / rect.width;
+    setHover(Math.min(points.length - 1, Math.max(0, Math.round(frac * (points.length - 1)))));
+  };
+  const hp = hover != null ? points[hover] : null;
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto" }}>
-      {cost > 0 && <line x1={0} x2={W} y1={Y(cost)} y2={Y(cost)} stroke="#bc8cff" strokeDasharray="6 4" />}
-      <polyline points={points.map((p, i) => `${X(i)},${Y(p.v)}`).join(" ")} fill="none" stroke="#58a6ff" strokeWidth={2} />
-      <text x={4} y={14} fill="#8b949e" fontSize={12}>{fmt$(hi)}</text>
-      <text x={4} y={H - 4} fill="#8b949e" fontSize={12}>{fmt$(lo)}</text>
-      {cost > 0 && <text x={W - 130} y={Y(cost) - 6} fill="#bc8cff" fontSize={12}>cost basis {fmt$(cost)}</text>}
-    </svg>
+    <div style={{ position: "relative" }}>
+      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block", touchAction: "pan-y" }}
+        onPointerMove={onMove} onPointerDown={onMove}
+        onPointerLeave={() => setHover(null)}
+        onPointerUp={(e) => { if (e.pointerType !== "mouse") setHover(null); }}>
+        {cost > 0 && <line x1={0} x2={W} y1={Y(cost)} y2={Y(cost)} stroke="#bc8cff" strokeDasharray="6 4" />}
+        <polyline points={points.map((p, i) => `${X(i)},${Y(p.v)}`).join(" ")} fill="none" stroke="#58a6ff" strokeWidth={2} />
+        <text x={4} y={14} fill="#8b949e" fontSize={12}>{fmt$(hi)}</text>
+        <text x={4} y={H - 4} fill="#8b949e" fontSize={12}>{fmt$(lo)}</text>
+        {cost > 0 && <text x={W - 130} y={Y(cost) - 6} fill="#bc8cff" fontSize={12}>cost basis {fmt$(cost)}</text>}
+        {hp && hover != null && (
+          <>
+            <line x1={X(hover)} x2={X(hover)} y1={0} y2={H} stroke="rgba(139,148,158,0.45)" strokeDasharray="4 4" />
+            <line x1={0} x2={W} y1={Y(hp.v)} y2={Y(hp.v)} stroke="rgba(139,148,158,0.45)" strokeDasharray="4 4" />
+            <circle cx={X(hover)} cy={Y(hp.v)} r={3.5} fill="#58a6ff" stroke="#0d1117" strokeWidth={1.5} />
+          </>
+        )}
+      </svg>
+      {hp && (
+        <div className="chart-readout">
+          <span className="muted">{new Date(hp.t * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}&nbsp;&nbsp;</span>
+          <strong>{fmt$(hp.v)}</strong>
+        </div>
+      )}
+    </div>
   );
 }

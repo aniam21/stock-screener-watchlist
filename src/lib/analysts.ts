@@ -14,6 +14,8 @@
  * free source, so they are not shown rather than fabricated.
  */
 
+import { labelForScore, overallDirection, scoreForLabel, type OverallDirection } from "./analystScore";
+
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36";
 const cache = new Map<string, { at: number; data: unknown }>();
 async function cached<T>(key: string, ttlMs: number, fn: () => Promise<T>): Promise<T> {
@@ -29,6 +31,8 @@ export interface AnalystSource {
   url: string;
   available: boolean;
   consensus: string | null;
+  /** Direction score -1 (Strong Sell) .. +1 (Strong Buy), null if unknown. */
+  score: number | null;
   avgTarget: number | null;
   highTarget: number | null;
   lowTarget: number | null;
@@ -37,22 +41,15 @@ export interface AnalystSource {
 export interface Insights {
   ticker: string;
   sources: AnalystSource[];
+  overall: OverallDirection | null;
   earnings: { date: number; source: string; url: string }[];
   news: { title: string; link: string; publishedAt: number | null; source: string }[];
   fetchedAt: number;
 }
 
-function consensusLabel(score: number): string {
-  if (score >= 0.5) return "Strong Buy";
-  if (score >= 0.1) return "Buy";
-  if (score > -0.1) return "Neutral";
-  if (score > -0.5) return "Sell";
-  return "Strong Sell";
-}
-
 async function tradingView(ticker: string): Promise<{ src: AnalystSource; earnings: Insights["earnings"] }> {
   const url = `https://www.tradingview.com/symbols/${ticker}/forecast/`;
-  const base: AnalystSource = { source: "TradingView", url, available: false, consensus: null, avgTarget: null, highTarget: null, lowTarget: null, note: null };
+  const base: AnalystSource = { source: "TradingView", url, available: false, consensus: null, score: null, avgTarget: null, highTarget: null, lowTarget: null, note: null };
   try {
     const res = await fetch("https://scanner.tradingview.com/america/scan", {
       method: "POST",
@@ -72,7 +69,8 @@ async function tradingView(ticker: string): Promise<{ src: AnalystSource; earnin
     return {
       src: {
         ...base, available: avg != null || score != null,
-        consensus: score != null ? consensusLabel(score) : null,
+        consensus: score != null ? labelForScore(score) : null,
+        score: score != null ? Math.max(-1, Math.min(1, score)) : null,
         avgTarget: avg ?? null, highTarget: high ?? null, lowTarget: low ?? null,
         note: score != null ? `Technical+analyst score ${score.toFixed(2)} (−1…+1)` : null,
       },
@@ -85,7 +83,7 @@ async function tradingView(ticker: string): Promise<{ src: AnalystSource; earnin
 
 async function zacks(ticker: string): Promise<{ src: AnalystSource; earnings: Insights["earnings"] }> {
   const url = `https://www.zacks.com/stock/quote/${ticker}`;
-  const base: AnalystSource = { source: "Zacks", url, available: false, consensus: null, avgTarget: null, highTarget: null, lowTarget: null, note: null };
+  const base: AnalystSource = { source: "Zacks", url, available: false, consensus: null, score: null, avgTarget: null, highTarget: null, lowTarget: null, note: null };
   try {
     const res = await fetch(`https://quote-feed.zacks.com/index?t=${encodeURIComponent(ticker)}`, {
       headers: { "User-Agent": UA }, signal: AbortSignal.timeout(12000),
@@ -102,6 +100,7 @@ async function zacks(ticker: string): Promise<{ src: AnalystSource; earnings: In
       src: {
         ...base, available: rank != null,
         consensus: d.zacks_rank_text || null,
+        score: rank != null ? ({ 1: 1, 2: 0.5, 3: 0, 4: -0.5, 5: -1 } as Record<number, number>)[rank] ?? scoreForLabel(d.zacks_rank_text) : scoreForLabel(d.zacks_rank_text),
         note: rank != null ? `Zacks Rank #${rank}` : null,
       },
       earnings,
@@ -113,7 +112,7 @@ async function zacks(ticker: string): Promise<{ src: AnalystSource; earnings: In
 
 /** Attempt a bot-protected source; parse a consensus/target if the page is served. */
 async function attemptedSource(source: string, url: string): Promise<AnalystSource> {
-  const base: AnalystSource = { source, url, available: false, consensus: null, avgTarget: null, highTarget: null, lowTarget: null, note: "Blocked for automated fetch — open the source link" };
+  const base: AnalystSource = { source, url, available: false, consensus: null, score: null, avgTarget: null, highTarget: null, lowTarget: null, note: "Blocked for automated fetch — open the source link" };
   try {
     const res = await fetch(url, { headers: { "User-Agent": UA, Accept: "text/html" }, signal: AbortSignal.timeout(10000) });
     if (!res.ok) return base;
@@ -123,7 +122,7 @@ async function attemptedSource(source: string, url: string): Promise<AnalystSour
     const consensus = text.match(/\b(Strong Buy|Moderate Buy|Buy|Hold|Neutral|Moderate Sell|Strong Sell|Sell)\b/)?.[1] ?? null;
     const target = text.match(/(?:average|consensus|mean)[^$]{0,60}\$\s?([\d,]+\.\d{2})/i)?.[1];
     if (!consensus && !target) return { ...base, note: "Fetched, but no consensus could be parsed — open the source link" };
-    return { ...base, available: true, consensus, avgTarget: target ? Number(target.replace(/,/g, "")) : null, note: null };
+    return { ...base, available: true, consensus, score: scoreForLabel(consensus), avgTarget: target ? Number(target.replace(/,/g, "")) : null, note: null };
   } catch {
     return base;
   }
@@ -161,9 +160,11 @@ export async function getInsights(ticker: string): Promise<Insights> {
       attemptedSource("TipRanks", `https://www.tipranks.com/stocks/${ticker.toLowerCase()}/forecast`),
       news(ticker),
     ]);
+    const sources = [tv.src, zk.src, sa, mb, tr];
     return {
       ticker,
-      sources: [tv.src, zk.src, sa, mb, tr],
+      sources,
+      overall: overallDirection(sources),
       earnings: [...tv.earnings, ...zk.earnings],
       news: nw,
       fetchedAt: Date.now(),

@@ -57,5 +57,58 @@ tbody tr { cursor: pointer; }
 .news li, ul li { margin: 5px 0; }
 .login { max-width: 440px; margin: 12vh auto; padding: 24px; text-align: center; }
 button.google { background: #fff; color: #1f1f1f; font-size: 16px; padding: 12px 22px; border: none; font-weight: 600; }
+.chart-readout {
+  position: absolute; top: 8px; left: 8px; pointer-events: none;
+  background: rgba(13,17,23,0.78); border: 1px solid rgba(48,54,61,0.9);
+  border-radius: 6px; padding: 3px 8px; font-size: 11.5px; line-height: 1.4;
+}
 footer { margin: 20px 0; }
 @media (max-width: 640px) { .spark { display: none; } th, td { padding: 6px 4px; font-size: 13px; } }
+
+/* Analyst direction visuals */
+.analyst-pill {
+  display: inline-block; border: 1px solid; border-radius: 999px;
+  padding: 1px 9px; font-size: 12.5px; font-weight: 700; white-space: nowrap; line-height: 1.5;
+}
+.spectrum-track {
+  height: 6px; border-radius: 3px;
+  background: linear-gradient(90deg, #f85149 0%, #f0883e 25%, #d29922 50%, #7ee787 75%, #3fb950 100%);
+  opacity: 0.85;
+}
+.spectrum-track.big { height: 14px; border-radius: 7px; }
+.mini-spectrum { position: relative; width: 110px; max-width: 100%; margin: 5px 0 3px; }
+.spectrum-marker {
+  position: absolute; top: 50%; width: 10px; height: 10px; border-radius: 50%;
+  border: 2px solid #0d1117; transform: translate(-50%, -50%);
+}
+.analyst-direction { margin-bottom: 6px; }
+.spectrum { position: relative; margin: 10px 6px 30px; }
+.spectrum-overall {
+  position: absolute; top: 50%; width: 22px; height: 22px; border-radius: 50%;
+  border: 3px solid; background: rgba(13,17,23,0.35); transform: translate(-50%, -50%);
+  box-shadow: 0 0 0 2px #0d1117;
+}
+.spectrum-src { position: absolute; top: 50%; transform: translateX(-50%); text-align: center; }
+.spectrum-src-dot {
+  width: 9px; height: 9px; border-radius: 50%; border: 2px solid #0d1117;
+  margin: 0 auto; transform: translateY(-50%);
+}
+.spectrum-src-label { font-size: 10.5px; font-weight: 600; margin-top: 2px; white-space: nowrap; }
+.spectrum-scale {
+  display: flex; justify-content: space-between; font-size: 11.5px; font-weight: 600;
+  margin: 0 2px;
+}
+.target-scale { position: relative; height: 58px; margin: 4px 34px 0; }
+.target-range {
+  position: absolute; top: 26px; height: 8px; border-radius: 4px;
+  background: rgba(88,166,255,0.35); border: 1px solid rgba(88,166,255,0.6);
+}
+.target-mark { position: absolute; top: 0; transform: translateX(-50%); text-align: center; }
+.target-tick { width: 2px; height: 18px; margin: 21px auto 0; }
+.target-label { font-size: 10.5px; line-height: 1.25; white-space: nowrap; margin-top: 1px; }
+.target-label.top { position: absolute; bottom: 40px; left: 50%; transform: translateX(-50%); margin-top: 0; }
+@media (max-width: 640px) {
+  .mini-spectrum { width: 84px; }
+  .spectrum-src-label { font-size: 9.5px; }
+  .target-scale { margin: 4px 26px 0; }
+}
