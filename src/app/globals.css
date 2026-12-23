@@ -134,28 +134,48 @@ footer { margin: 20px 0; }
 .tool-sep { width: 1px; align-self: stretch; background: #30363d; margin: 2px 2px; }
 .tool-btn { min-width: 36px; font-size: 15px; padding: 5px 8px; }
 button:disabled { opacity: 0.4; cursor: default; }
+/* Edge button: set an alert at the cursor price, on the price axis */
 .edge-alert-btn {
-  position: absolute; right: 2px; z-index: 20;
-  padding: 3px 7px; font-size: 12px; line-height: 1.2;
-  background: #9e6a03; border-color: #d29922; color: #fff; border-radius: 6px;
+  position: absolute; right: 6px; z-index: 20;
+  height: 22px; padding: 0 7px;
+  display: inline-flex; align-items: center; gap: 3px;
+  background: rgba(22,27,34,0.94); border: 1px solid rgba(210,153,34,0.55);
+  color: #f0b72f; border-radius: 5px;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.45);
 }
-.edge-alert-btn:hover { background: #bb8009; }
+.edge-alert-btn:hover { background: #21262d; border-color: #d29922; }
+.edge-alert-plus { font-size: 13px; font-weight: 600; line-height: 1; }
 
-/* Dragged alert line: ✓/✕ confirm pill sitting on top of the line */
+/* Dragged alert line: compact confirm bar centred on the line,
+   left of the price axis so it never covers axis tags */
 .alert-confirm {
-  position: absolute; right: 70px; z-index: 25;
-  display: flex; align-items: center; gap: 6px;
-  background: rgba(13,17,23,0.92); border: 1px solid #d29922; border-radius: 999px;
-  padding: 3px 5px 3px 11px;
-  box-shadow: 0 6px 18px rgba(0,0,0,0.55);
+  position: absolute; right: 72px; z-index: 25;
+  height: 28px;
+  display: flex; align-items: center; gap: 2px;
+  background: rgba(22,27,34,0.96);
+  border: 1px solid rgba(210,153,34,0.45); border-radius: 6px;
+  padding: 0 3px 0 9px;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.5);
 }
-.alert-confirm-price { font-weight: 600; font-size: 13px; color: #f0b72f; white-space: nowrap; }
+.alert-confirm-price {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 12px; font-weight: 600; color: #e6edf3;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.alert-confirm-price svg { color: #d29922; flex: none; }
+.alert-confirm-sep { width: 1px; height: 16px; background: #30363d; margin: 0 4px 0 6px; }
 .alert-confirm button {
-  width: 30px; height: 30px; border-radius: 50%; padding: 0;
-  font-size: 16px; font-weight: 700; line-height: 1; color: #fff;
+  position: relative;
+  width: 26px; height: 24px; padding: 0;
+  border: none; border-radius: 4px; background: transparent;
   display: inline-flex; align-items: center; justify-content: center;
 }
-.alert-confirm-yes { background: #238636; border-color: #2ea043; }
-.alert-confirm-yes:hover { background: #2ea043; }
-.alert-confirm-no { background: #30363d; border-color: #f85149; color: #f85149; }
-.alert-confirm-no:hover { background: #da3633; color: #fff; }
+/* larger touch target than the visual */
+.alert-confirm button::after { content: ""; position: absolute; inset: -7px -3px; }
+.alert-confirm-yes { color: #3fb950; }
+.alert-confirm-yes:hover { background: rgba(63,185,80,0.16); }
+.alert-confirm-yes:active { background: rgba(63,185,80,0.28); }
+.alert-confirm-no { color: #e5736b; }
+.alert-confirm-no:hover { background: rgba(248,81,73,0.14); }
+.alert-confirm-no:active { background: rgba(248,81,73,0.26); }
+.alert-confirm button:disabled { opacity: 0.4; }

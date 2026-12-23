@@ -458,7 +458,7 @@ export default function Dashboard({ userName, devMode }: { userName: string; dev
                 }
               }}
             />
-            <div className="muted small">Drag to pan · drag price/time axes to stretch · pinch or Ctrl+scroll to zoom · shaded = extended hours · Indicators menu for gaps/FVG/RSI/MACD · drawing tools above the chart · hover/touch then tap 🔔+ on the right edge to set an alert at that price · drag an alert line to move it, then ✓ to accept or ✕ to discard · click an alert line to delete it</div>
+            <div className="muted small">Drag to pan · drag price/time axes to stretch · pinch or Ctrl+scroll to zoom · shaded = extended hours · Indicators menu for gaps/FVG/RSI/MACD · drawing tools above the chart · hover/touch then tap the bell + button on the right edge to set an alert at that price · drag an alert line to move it, then ✓ to accept or ✕ to discard · click an alert line to delete it</div>
           </section>
 
           <section className="card">

@@ -334,7 +334,7 @@ export default function Chart({
       const bw = Math.max(1, (plotW / view.count) * 0.65);
       const y = (p: number) => priceH - ((p - lo) / (hi - lo)) * priceH;
       const maxVol = Math.max(...vis.map((c) => c.v), 1);
-      const fp = (p: number) => p.toFixed(p < 10 ? 3 : 2);
+      const fp = (p: number) => p.toFixed(p >= 1 ? 2 : p >= 0.1 ? 3 : 4);
       const clipMain = () => { ctx.beginPath(); ctx.rect(0, 0, plotW, mainH); ctx.clip(); };
 
       ctx.save(); clipMain();
@@ -495,8 +495,12 @@ export default function Chart({
             ctx.strokeStyle = "rgba(139,148,158,0.45)"; ctx.setLineDash([2, 5]); ctx.lineWidth = 1;
             ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(plotW, gy); ctx.stroke();
             ctx.setLineDash([]);
-            ctx.font = "10.5px system-ui"; ctx.fillStyle = "rgba(139,148,158,0.8)"; ctx.textBaseline = "middle";
-            ctx.fillText(`was ${fp(ad.origPrice)}`, 6, gy - 8);
+            ctx.font = "10.5px system-ui"; ctx.textBaseline = "middle";
+            const wasLabel = `was ${fp(ad.origPrice)}`;
+            ctx.fillStyle = "rgba(13,17,23,0.75)";
+            ctx.fillRect(4, gy - 15, ctx.measureText(wasLabel).width + 6, 13);
+            ctx.fillStyle = "rgba(139,148,158,0.9)";
+            ctx.fillText(wasLabel, 7, gy - 8);
           }
           const yy = y(ad.price);
           if (yy < 0 || yy > priceH) continue;
@@ -504,7 +508,7 @@ export default function Chart({
           ctx.beginPath(); ctx.moveTo(0, yy); ctx.lineTo(plotW, yy); ctx.stroke();
           ctx.lineWidth = 1;
           ctx.font = "600 11px system-ui"; ctx.fillStyle = "#f0b72f"; ctx.textBaseline = "middle";
-          ctx.fillText(`🔔 ${fp(ad.price)}`, 6, yy - 9);
+          ctx.fillText(fp(ad.price), 6, yy - 9);
           continue;
         }
         const yy = y(a.price);
@@ -514,7 +518,7 @@ export default function Chart({
         ctx.beginPath(); ctx.moveTo(0, yy); ctx.lineTo(plotW, yy); ctx.stroke();
         ctx.setLineDash([]); ctx.lineWidth = 1;
         ctx.font = "10.5px system-ui"; ctx.fillStyle = col; ctx.textBaseline = "middle";
-        ctx.fillText(`🔔 ${a.direction === "above" ? "▲" : "▼"} ${fp(a.price)}`, 6, yy - 8);
+        ctx.fillText(`${a.direction === "above" ? "▲" : "▼"} ${fp(a.price)}`, 6, yy - 8);
       }
 
       /* ---- drawings ---- */
@@ -601,8 +605,8 @@ export default function Chart({
         ctx.fillStyle = dragging ? "#d29922" : a.triggeredAt ? "#30363d" : "#9e6a03";
         ctx.beginPath(); ctx.roundRect(plotW + 2, yy - 9, AXIS_R - 4, 18, 3); ctx.fill();
         if (dragging) { ctx.strokeStyle = "#f0b72f"; ctx.stroke(); }
-        ctx.fillStyle = "#fff"; ctx.font = "600 10.5px system-ui"; ctx.textBaseline = "middle";
-        ctx.fillText(`🔔${fp(price)}`, plotW + 5, yy);
+        ctx.fillStyle = "#fff"; ctx.font = "600 11px system-ui"; ctx.textBaseline = "middle";
+        ctx.fillText(`${a.direction === "above" ? "▲" : "▼"} ${fp(price)}`, plotW + 6, yy);
       }
 
       /* ---- sub-panels ---- */
@@ -1077,6 +1081,7 @@ export default function Chart({
 
   // y-position of the pending alert line, for the ✓/✕ overlay on the line
   let pendingY: number | null = null;
+  let pendingTop = 2;
   if (alertDrag?.phase === "pending" && candles.length) {
     const view = viewRef.current;
     const sIdx = Math.max(0, Math.floor(view.start));
@@ -1091,9 +1096,11 @@ export default function Chart({
       const mainH = canvasH - 24 - panels * 88;
       const priceH = mainH - (ind.volume ? mainH * 0.14 : 0);
       pendingY = priceH - ((alertDrag.price - lo) / (hi - lo)) * priceH;
+      // pill is 28px tall, centred on the line, clamped inside the plot
+      pendingTop = Math.min(Math.max(pendingY - 14, 2), Math.max(2, priceH - 30));
     }
   }
-  const fpBtn = (p: number) => p.toFixed(p < 10 ? 3 : 2);
+  const fpBtn = (p: number) => p.toFixed(p >= 1 ? 2 : p >= 0.1 ? 3 : 4);
 
   return (
     <div>
@@ -1131,7 +1138,7 @@ export default function Chart({
         <button
           className="chip" title="Delete selected drawing" disabled={!selectedId}
           onClick={() => { saveDrawings(drawings.filter((d) => d.id !== selectedId)); setSelectedId(null); }}
-        >🗑</button>
+        ><svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true" style={{ verticalAlign: "-2px" }}><path d="M2 4h12M6.5 4V2.5h3V4M3.5 4l.8 9.5h7.4L12.5 4M6.2 6.5v5M9.8 6.5v5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/></svg></button>
         <button
           className="chip" title={`Clear all drawings for ${ticker}`} disabled={!drawings.length}
           onClick={() => { saveDrawings([]); setSelectedId(null); }}
@@ -1145,6 +1152,7 @@ export default function Chart({
       <div
         style={{ position: "relative" }}
         onPointerMove={(e) => {
+          if (alertDragRef.current) return; // no edge button while moving an alert
           const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
           const px = e.clientX - rect.left, py = e.clientY - rect.top;
           const plotW = rect.width - 64;
@@ -1185,11 +1193,11 @@ export default function Chart({
             cursor: tool === "cursor" ? "grab" : "crosshair",
           }}
         />
-        {edgeBtn && onCreateAlert && (
+        {edgeBtn && !alertDrag && onCreateAlert && (
           <button
             className="edge-alert-btn"
-            style={{ top: Math.max(0, edgeBtn.y - 13) }}
-            title={`Set price alert at ${edgeBtn.price.toFixed(edgeBtn.price < 10 ? 3 : 2)}`}
+            style={{ top: Math.max(1, edgeBtn.y - 11) }}
+            title={`Set price alert at ${fpBtn(edgeBtn.price)}`}
             aria-label={`Set price alert at ${edgeBtn.price.toFixed(2)}`}
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => {
@@ -1197,25 +1205,25 @@ export default function Chart({
               const p = edgeBtn.price;
               onCreateAlert(Number(p.toFixed(p < 10 ? 3 : 2)));
             }}
-          >🔔+</button>
+          ><svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 1.6a.9.9 0 0 1 .9.9c1.9.4 3 1.9 3 4v2.2l1.1 2.3H3L4.1 8.7V6.5c0-2.1 1.1-3.6 3-4A.9.9 0 0 1 8 1.6Z"/><path fill="currentColor" d="M6.4 12.6a1.7 1.7 0 0 0 3.2 0Z"/></svg><span className="edge-alert-plus">+</span></button>
         )}
         {alertDrag?.phase === "pending" && pendingY != null && (
           <div
             className="alert-confirm"
-            style={{ top: Math.max(2, pendingY - 40) }}
+            style={{ top: pendingTop }}
             onPointerDown={(e) => e.stopPropagation()}
           >
-            <span className="alert-confirm-price">🔔 ${fpBtn(alertDrag.price)}</span>
+            <span className="alert-confirm-price"><svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 1.6a.9.9 0 0 1 .9.9c1.9.4 3 1.9 3 4v2.2l1.1 2.3H3L4.1 8.7V6.5c0-2.1 1.1-3.6 3-4A.9.9 0 0 1 8 1.6Z"/><path fill="currentColor" d="M6.4 12.6a1.7 1.7 0 0 0 3.2 0Z"/></svg>${fpBtn(alertDrag.price)}</span><span className="alert-confirm-sep" />
             <button
               className="alert-confirm-yes" disabled={alertSaving}
               title="Accept new alert price (Enter)" aria-label="Accept new alert price"
               onClick={() => void acceptAlertMove()}
-            >✓</button>
+            ><svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8.5 6 12 13.5 4" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/></svg></button>
             <button
               className="alert-confirm-no" disabled={alertSaving}
               title="Discard — keep original price (Esc)" aria-label="Discard alert price change"
               onClick={discardAlertMove}
-            >✕</button>
+            ><svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"/></svg></button>
           </div>
         )}
       </div>
