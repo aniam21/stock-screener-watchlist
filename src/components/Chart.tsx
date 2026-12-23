@@ -182,15 +182,21 @@ function srLevels(c: Candle[]): { price: number; touches: number }[] {
  */
 export interface ChartAlert { id: number; direction: "above" | "below"; price: number; triggeredAt: number | null }
 
+interface AlertDrag {
+  id: number; origPrice: number; price: number;
+  phase: "drag" | "pending"; moved: boolean; startY: number;
+}
+
 export default function Chart({
   candles, avgCost, showCost, initialCount, height = 380, resetKey, ticker,
-  alerts = [], onCreateAlert, onDeleteAlert,
+  alerts = [], onCreateAlert, onDeleteAlert, onMoveAlert,
 }: {
   candles: Candle[]; avgCost: number | null; showCost: boolean;
   initialCount: number; height?: number; resetKey: string; ticker: string;
   alerts?: ChartAlert[];
   onCreateAlert?: (price: number) => void;
   onDeleteAlert?: (id: number) => void;
+  onMoveAlert?: (id: number, price: number) => Promise<void>;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const cursorRef = useRef<{ x: number; y: number } | null>(null);
@@ -202,8 +208,12 @@ export default function Chart({
   const [drawings, setDrawings] = useState<Drawing[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [pending, setPending] = useState<Drawing | null>(null);
-  const stateRef = useRef({ ind, tool, drawings, selectedId, pending, alerts });
-  stateRef.current = { ind, tool, drawings, selectedId, pending, alerts };
+  // drag-and-drop editing of an alert line; "pending" = dropped, awaiting ✓/✕
+  const [alertDrag, setAlertDrag] = useState<AlertDrag | null>(null);
+  const alertDragRef = useRef<AlertDrag | null>(null);
+  const [alertSaving, setAlertSaving] = useState(false);
+  const stateRef = useRef({ ind, tool, drawings, selectedId, pending, alerts, alertDrag });
+  stateRef.current = { ind, tool, drawings, selectedId, pending, alerts, alertDrag };
   // edge alert button: follows cursor price on the price axis
   const [edgeBtn, setEdgeBtn] = useState<{ y: number; price: number } | null>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -223,7 +233,7 @@ export default function Chart({
     try { localStorage.setItem("chart-indicators-v1", JSON.stringify(ind)); } catch { /* ignore */ }
   }, [ind]);
   useEffect(() => {
-    setSelectedId(null); setPending(null); undoRef.current = [];
+    setSelectedId(null); setPending(null); setAlertDrag(null); alertDragRef.current = null; undoRef.current = [];
     try {
       const raw = localStorage.getItem(`chart-drawings-${ticker}`);
       setDrawings(raw ? JSON.parse(raw) : []);
@@ -236,11 +246,36 @@ export default function Chart({
   };
 
   useEffect(() => {
+    setAlertDrag(null); alertDragRef.current = null; // timeframe/zoom switch discards an unconfirmed move
     const count = Math.min(initialCount, Math.max(candles.length, 1));
     viewRef.current = { start: Math.max(0, candles.length - count), count, priceScale: 1, priceShift: 0 };
     drawRef.current();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resetKey, candles.length]);
+
+  const discardAlertMove = () => {
+    alertDragRef.current = null;
+    stateRef.current.alertDrag = null;
+    setAlertDrag(null);
+    drawRef.current();
+  };
+  const acceptAlertMove = async () => {
+    const ad = alertDragRef.current;
+    if (!ad || ad.phase !== "pending" || !onMoveAlert || alertSaving) return;
+    setAlertSaving(true);
+    try {
+      await onMoveAlert(ad.id, ad.price);
+      discardAlertMove();
+    } catch {
+      // Dashboard surfaces the error; keep the pending line for retry/discard
+    } finally {
+      setAlertSaving(false);
+    }
+  };
+  const acceptRef = useRef(acceptAlertMove);
+  acceptRef.current = acceptAlertMove;
+  const discardRef = useRef(discardAlertMove);
+  discardRef.current = discardAlertMove;
 
   const calc = useMemo(() => ({
     ma20: sma(candles, 20), ma50: sma(candles, 50), ma200: sma(candles, 200),
@@ -449,8 +484,29 @@ export default function Chart({
         ctx.setLineDash([]);
       }
 
-      /* ---- price alerts for this ticker ---- */
+      /* ---- price alerts for this ticker (drag a line to move it) ---- */
+      const ad = stateRef.current.alertDrag;
       for (const a of stateRef.current.alerts) {
+        const dragging = ad && ad.id === a.id && ad.moved;
+        if (dragging) {
+          // ghost of the original price while dragging / awaiting ✓-✕
+          const gy = y(ad.origPrice);
+          if (gy >= 0 && gy <= priceH) {
+            ctx.strokeStyle = "rgba(139,148,158,0.45)"; ctx.setLineDash([2, 5]); ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(plotW, gy); ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.font = "10.5px system-ui"; ctx.fillStyle = "rgba(139,148,158,0.8)"; ctx.textBaseline = "middle";
+            ctx.fillText(`was ${fp(ad.origPrice)}`, 6, gy - 8);
+          }
+          const yy = y(ad.price);
+          if (yy < 0 || yy > priceH) continue;
+          ctx.strokeStyle = "#f0b72f"; ctx.lineWidth = 2.2;
+          ctx.beginPath(); ctx.moveTo(0, yy); ctx.lineTo(plotW, yy); ctx.stroke();
+          ctx.lineWidth = 1;
+          ctx.font = "600 11px system-ui"; ctx.fillStyle = "#f0b72f"; ctx.textBaseline = "middle";
+          ctx.fillText(`🔔 ${fp(ad.price)}`, 6, yy - 9);
+          continue;
+        }
         const yy = y(a.price);
         if (yy < 0 || yy > priceH) continue;
         const col = a.triggeredAt ? "rgba(139,148,158,0.6)" : "rgba(240,183,47,0.85)";
@@ -535,14 +591,18 @@ export default function Chart({
         ctx.fillText(fp(last.c), plotW + 6, yy);
       }
 
-      // alert labels on the price axis (click to delete)
+      // alert labels on the price axis (drag to move, click to delete)
       for (const a of stateRef.current.alerts) {
-        const yy = y(a.price);
+        const ad2 = stateRef.current.alertDrag;
+        const dragging = ad2 && ad2.id === a.id && ad2.moved;
+        const price = dragging ? ad2.price : a.price;
+        const yy = y(price);
         if (yy < 0 || yy > priceH) continue;
-        ctx.fillStyle = a.triggeredAt ? "#30363d" : "#9e6a03";
+        ctx.fillStyle = dragging ? "#d29922" : a.triggeredAt ? "#30363d" : "#9e6a03";
         ctx.beginPath(); ctx.roundRect(plotW + 2, yy - 9, AXIS_R - 4, 18, 3); ctx.fill();
+        if (dragging) { ctx.strokeStyle = "#f0b72f"; ctx.stroke(); }
         ctx.fillStyle = "#fff"; ctx.font = "600 10.5px system-ui"; ctx.textBaseline = "middle";
-        ctx.fillText(`🔔${fp(a.price)}`, plotW + 5, yy);
+        ctx.fillText(`🔔${fp(price)}`, plotW + 5, yy);
       }
 
       /* ---- sub-panels ---- */
@@ -763,6 +823,20 @@ export default function Chart({
     let pinchDist = 0;
     let drawDrag: { startX: number; startY: number; moved: boolean } | null = null;
     let moveDrag: { id: string; startPt: Pt; orig: Drawing; moved: boolean } | null = null;
+    let alertPointerId: number | null = null;
+    const setAD = (v: AlertDrag | null) => {
+      alertDragRef.current = v;
+      stateRef.current.alertDrag = v;
+      setAlertDrag(v);
+      draw();
+    };
+    const priceAtY = (py: number) => {
+      const { priceH } = geom();
+      const { lo, hi } = priceRange();
+      const raw = lo + ((priceH - py) / priceH) * (hi - lo);
+      const rounded = Number(raw.toFixed(raw < 10 ? 3 : 2));
+      return Math.max(rounded, raw < 10 ? 0.001 : 0.01);
+    };
 
     const clamp = () => {
       const v = viewRef.current;
@@ -783,6 +857,10 @@ export default function Chart({
         const [a, b] = [...pointers.values()];
         pinchDist = Math.hypot(a.x - b.x, a.y - b.y);
         drag = null; drawDrag = null; moveDrag = null;
+        if (alertPointerId != null) {
+          alertPointerId = null;
+          if (alertDragRef.current?.phase === "drag") setAD(null);
+        }
         return;
       }
       const { plotW, mainH } = geom();
@@ -803,13 +881,17 @@ export default function Chart({
         draw();
         return;
       }
-      if (activeTool === "cursor" && onDeleteAlert) {
-        const { priceH } = geom();
+      if (activeTool === "cursor" && (onDeleteAlert || onMoveAlert)) {
+        const { priceH, mainH } = geom();
         const { lo, hi } = priceRange();
         for (const a of stateRef.current.alerts) {
           const yy = priceH - ((a.price - lo) / (hi - lo)) * priceH;
-          if (Math.abs(e.offsetY - yy) < 7 && e.offsetY <= geom().mainH) {
-            if (window.confirm(`Delete alert: ${ticker} ${a.direction} ${a.price}?`)) onDeleteAlert(a.id);
+          // grab the line itself or its price-axis label; a pending move on
+          // another alert is discarded when a new grab starts
+          if (Math.abs(e.offsetY - yy) < 8 && e.offsetY <= mainH) {
+            alertPointerId = e.pointerId;
+            canvas.style.cursor = "ns-resize";
+            setAD({ id: a.id, origPrice: a.price, price: a.price, phase: "drag", moved: false, startY: e.offsetY });
             return;
           }
         }
@@ -835,8 +917,24 @@ export default function Chart({
         setPending({ ...pend, b: toPt(e.offsetX, e.offsetY, true) });
         return;
       }
-      if (!pointers.has(e.pointerId)) { draw(); return; } // hover readout
+      if (!pointers.has(e.pointerId)) {
+        // hover: ns-resize over a draggable alert line
+        if (stateRef.current.tool === "cursor" && onMoveAlert) {
+          const { priceH, mainH } = geom();
+          const { lo, hi } = priceRange();
+          const over = e.offsetY <= mainH && stateRef.current.alerts.some(
+            (a) => Math.abs(e.offsetY - (priceH - ((a.price - lo) / (hi - lo)) * priceH)) < 8);
+          canvas.style.cursor = over ? "ns-resize" : "grab";
+        }
+        draw(); return;
+      } // hover readout
       pointers.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
+      if (alertPointerId === e.pointerId && alertDragRef.current?.phase === "drag") {
+        const ad = alertDragRef.current;
+        const moved = ad.moved || Math.abs(e.offsetY - ad.startY) > 4;
+        setAD({ ...ad, moved, price: moved ? priceAtY(e.offsetY) : ad.origPrice });
+        return;
+      }
       const v = viewRef.current;
       if (pointers.size === 2 && pinchDist > 0) {
         const [a, b] = [...pointers.values()];
@@ -880,6 +978,27 @@ export default function Chart({
     const onUp = (e: PointerEvent) => {
       pointers.delete(e.pointerId);
       if (!pointers.size) drag = null;
+      if (alertPointerId === e.pointerId) {
+        alertPointerId = null;
+        canvas.style.cursor = stateRef.current.tool === "cursor" ? "grab" : "crosshair";
+        const ad = alertDragRef.current;
+        if (ad && ad.phase === "drag") {
+          if (!ad.moved) {
+            // plain click on the line: existing delete prompt
+            setAD(null);
+            const a = stateRef.current.alerts.find((x) => x.id === ad.id);
+            if (a && onDeleteAlert && window.confirm(`Delete alert: ${ticker} ${a.direction} ${a.price}?`))
+              onDeleteAlert(a.id);
+          } else if (ad.price === ad.origPrice) {
+            setAD(null); // dropped back where it started
+          } else {
+            // dropped: hold as pending until ✓ accept / ✕ discard
+            setAD({ ...ad, phase: "pending" });
+          }
+        }
+        if (e.pointerType !== "mouse") { cursorRef.current = null; draw(); }
+        return;
+      }
       if (drawDrag) {
         const pend = stateRef.current.pending;
         if (pend && drawDrag.moved) finishPending(pend); // click-drag placement
@@ -911,7 +1030,15 @@ export default function Chart({
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if (e.key === "Escape") { setPending(null); setTool("cursor"); setMenuOpen(false); }
+      if (e.key === "Escape") {
+        if (alertDragRef.current?.phase === "pending") { discardRef.current(); return; }
+        setPending(null); setTool("cursor"); setMenuOpen(false);
+      }
+      if (e.key === "Enter" && alertDragRef.current?.phase === "pending") {
+        e.preventDefault();
+        void acceptRef.current();
+        return;
+      }
       if ((e.key === "Delete" || e.key === "Backspace") && stateRef.current.selectedId) {
         saveDrawings(stateRef.current.drawings.filter((d) => d.id !== stateRef.current.selectedId));
         setSelectedId(null);
@@ -937,7 +1064,7 @@ export default function Chart({
       window.removeEventListener("keydown", onKey);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [candles, avgCost, showCost, calc, ind, drawings, selectedId, pending, tool, ticker, canvasH, alerts, onCreateAlert, onDeleteAlert]);
+  }, [candles, avgCost, showCost, calc, ind, drawings, selectedId, pending, tool, ticker, canvasH, alerts, onCreateAlert, onDeleteAlert, onMoveAlert]);
 
   const undo = () => {
     const prev = undoRef.current.pop();
@@ -947,6 +1074,26 @@ export default function Chart({
     }
   };
   const activeCount = Object.values(ind).filter(Boolean).length;
+
+  // y-position of the pending alert line, for the ✓/✕ overlay on the line
+  let pendingY: number | null = null;
+  if (alertDrag?.phase === "pending" && candles.length) {
+    const view = viewRef.current;
+    const sIdx = Math.max(0, Math.floor(view.start));
+    const eIdx = Math.min(candles.length, Math.ceil(view.start + view.count));
+    const vis = candles.slice(sIdx, eIdx);
+    if (vis.length) {
+      let lo = Math.min(...vis.map((c) => c.l)), hi = Math.max(...vis.map((c) => c.h));
+      if (showCost && avgCost) { lo = Math.min(lo, avgCost); hi = Math.max(hi, avgCost); }
+      const midP = (lo + hi) / 2;
+      const sp = Math.max((hi - lo) * 1.08, hi * 0.01) / view.priceScale;
+      lo = midP - sp / 2 + view.priceShift; hi = midP + sp / 2 + view.priceShift;
+      const mainH = canvasH - 24 - panels * 88;
+      const priceH = mainH - (ind.volume ? mainH * 0.14 : 0);
+      pendingY = priceH - ((alertDrag.price - lo) / (hi - lo)) * priceH;
+    }
+  }
+  const fpBtn = (p: number) => p.toFixed(p < 10 ? 3 : 2);
 
   return (
     <div>
@@ -1051,6 +1198,25 @@ export default function Chart({
               onCreateAlert(Number(p.toFixed(p < 10 ? 3 : 2)));
             }}
           >🔔+</button>
+        )}
+        {alertDrag?.phase === "pending" && pendingY != null && (
+          <div
+            className="alert-confirm"
+            style={{ top: Math.max(2, pendingY - 40) }}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <span className="alert-confirm-price">🔔 ${fpBtn(alertDrag.price)}</span>
+            <button
+              className="alert-confirm-yes" disabled={alertSaving}
+              title="Accept new alert price (Enter)" aria-label="Accept new alert price"
+              onClick={() => void acceptAlertMove()}
+            >✓</button>
+            <button
+              className="alert-confirm-no" disabled={alertSaving}
+              title="Discard — keep original price (Esc)" aria-label="Discard alert price change"
+              onClick={discardAlertMove}
+            >✕</button>
+          </div>
         )}
       </div>
     </div>

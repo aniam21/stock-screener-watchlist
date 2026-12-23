@@ -20,6 +20,8 @@ interface Store {
   deleteAlert(id: string, alertId: number): Promise<void>;
   markAlertTriggered(id: string, alertId: number, at: number): Promise<void>;
   rearmAlert(id: string, alertId: number): Promise<void>;
+  /** Move an alert to a new price/direction and re-arm it (clears triggered_at). */
+  moveAlert(id: string, alertId: number, direction: "above" | "below", price: number): Promise<void>;
 }
 
 // ---------- Postgres ----------
@@ -153,6 +155,13 @@ const pgStore: Store = {
     await ensureSchema();
     await getPool().query(`UPDATE alerts SET triggered_at=NULL WHERE user_id=$1 AND id=$2`, [id, alertId]);
   },
+  async moveAlert(id, alertId, direction, price) {
+    await ensureSchema();
+    await getPool().query(
+      `UPDATE alerts SET price=$3, direction=$4, triggered_at=NULL WHERE user_id=$1 AND id=$2`,
+      [id, alertId, price, direction]
+    );
+  },
 };
 
 function rowToAlert(r: Record<string, unknown>): Alert {
@@ -198,6 +207,10 @@ const memStore: Store = {
   async rearmAlert(id, alertId) {
     const a = memData(id).alerts.find((x) => x.id === alertId);
     if (a) a.triggeredAt = null;
+  },
+  async moveAlert(id, alertId, direction, price) {
+    const a = memData(id).alerts.find((x) => x.id === alertId);
+    if (a) { a.price = price; a.direction = direction; a.triggeredAt = null; }
   },
 };
 

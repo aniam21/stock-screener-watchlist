@@ -444,8 +444,21 @@ export default function Dashboard({ userName, devMode }: { userName: string; dev
                 setToast("Alert deleted.");
                 setTimeout(() => setToast(null), 3000);
               })}
+              onMoveAlert={async (id, price) => {
+                const cur = quotes[selected]?.price ?? price;
+                const direction = price >= cur ? "above" : "below";
+                try {
+                  await api("/api/alerts", { method: "PATCH", body: JSON.stringify({ id, action: "price", price, direction }) });
+                  await loadMe();
+                  setToast(`🔔 Alert moved: ${selected} ${direction} ${fmt$(price)} — in-app only, checked while the site is open (no chat/push).`);
+                  setTimeout(() => setToast(null), 5000);
+                } catch (e) {
+                  setMsg(e instanceof Error ? e.message : "Failed to move alert");
+                  throw e; // keep the pending line so the user can retry/discard
+                }
+              }}
             />
-            <div className="muted small">Drag to pan · drag price/time axes to stretch · pinch or Ctrl+scroll to zoom · shaded = extended hours · Indicators menu for gaps/FVG/RSI/MACD · drawing tools above the chart · hover/touch then tap 🔔+ on the right edge to set an alert at that price; click an alert line to delete it</div>
+            <div className="muted small">Drag to pan · drag price/time axes to stretch · pinch or Ctrl+scroll to zoom · shaded = extended hours · Indicators menu for gaps/FVG/RSI/MACD · drawing tools above the chart · hover/touch then tap 🔔+ on the right edge to set an alert at that price · drag an alert line to move it, then ✓ to accept or ✕ to discard · click an alert line to delete it</div>
           </section>
 
           <section className="card">
