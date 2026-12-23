@@ -180,11 +180,17 @@ function srLevels(c: Candle[]): { price: number; touches: number }[] {
  * Fibonacci, measure), persisted per ticker.
  * Drag to pan · drag axes to stretch · pinch/Ctrl+scroll zoom.
  */
+export interface ChartAlert { id: number; direction: "above" | "below"; price: number; triggeredAt: number | null }
+
 export default function Chart({
   candles, avgCost, showCost, initialCount, height = 380, resetKey, ticker,
+  alerts = [], onCreateAlert, onDeleteAlert,
 }: {
   candles: Candle[]; avgCost: number | null; showCost: boolean;
   initialCount: number; height?: number; resetKey: string; ticker: string;
+  alerts?: ChartAlert[];
+  onCreateAlert?: (price: number) => void;
+  onDeleteAlert?: (id: number) => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const cursorRef = useRef<{ x: number; y: number } | null>(null);
@@ -196,8 +202,11 @@ export default function Chart({
   const [drawings, setDrawings] = useState<Drawing[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [pending, setPending] = useState<Drawing | null>(null);
-  const stateRef = useRef({ ind, tool, drawings, selectedId, pending });
-  stateRef.current = { ind, tool, drawings, selectedId, pending };
+  const stateRef = useRef({ ind, tool, drawings, selectedId, pending, alerts });
+  stateRef.current = { ind, tool, drawings, selectedId, pending, alerts };
+  // edge alert button: follows cursor price on the price axis
+  const [edgeBtn, setEdgeBtn] = useState<{ y: number; price: number } | null>(null);
+  const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const undoRef = useRef<Drawing[][]>([]);
 
   const panels = (ind.rsi ? 1 : 0) + (ind.macd ? 1 : 0);
@@ -440,6 +449,18 @@ export default function Chart({
         ctx.setLineDash([]);
       }
 
+      /* ---- price alerts for this ticker ---- */
+      for (const a of stateRef.current.alerts) {
+        const yy = y(a.price);
+        if (yy < 0 || yy > priceH) continue;
+        const col = a.triggeredAt ? "rgba(139,148,158,0.6)" : "rgba(240,183,47,0.85)";
+        ctx.strokeStyle = col; ctx.setLineDash([6, 4]); ctx.lineWidth = 1.2;
+        ctx.beginPath(); ctx.moveTo(0, yy); ctx.lineTo(plotW, yy); ctx.stroke();
+        ctx.setLineDash([]); ctx.lineWidth = 1;
+        ctx.font = "10.5px system-ui"; ctx.fillStyle = col; ctx.textBaseline = "middle";
+        ctx.fillText(`🔔 ${a.direction === "above" ? "▲" : "▼"} ${fp(a.price)}`, 6, yy - 8);
+      }
+
       /* ---- drawings ---- */
       const proj = (pt: Pt) => ({ px: x(idxOfTime(pt.t)), py: y(pt.p) });
       const drawOne = (d: Drawing, isSel: boolean, isPend: boolean) => {
@@ -512,6 +533,16 @@ export default function Chart({
         ctx.beginPath(); ctx.roundRect(plotW + 2, yy - 9, AXIS_R - 4, 18, 3); ctx.fill();
         ctx.fillStyle = "#fff"; ctx.font = "600 11px system-ui"; ctx.textBaseline = "middle";
         ctx.fillText(fp(last.c), plotW + 6, yy);
+      }
+
+      // alert labels on the price axis (click to delete)
+      for (const a of stateRef.current.alerts) {
+        const yy = y(a.price);
+        if (yy < 0 || yy > priceH) continue;
+        ctx.fillStyle = a.triggeredAt ? "#30363d" : "#9e6a03";
+        ctx.beginPath(); ctx.roundRect(plotW + 2, yy - 9, AXIS_R - 4, 18, 3); ctx.fill();
+        ctx.fillStyle = "#fff"; ctx.font = "600 10.5px system-ui"; ctx.textBaseline = "middle";
+        ctx.fillText(`🔔${fp(a.price)}`, plotW + 5, yy);
       }
 
       /* ---- sub-panels ---- */
@@ -772,6 +803,17 @@ export default function Chart({
         draw();
         return;
       }
+      if (activeTool === "cursor" && onDeleteAlert) {
+        const { priceH } = geom();
+        const { lo, hi } = priceRange();
+        for (const a of stateRef.current.alerts) {
+          const yy = priceH - ((a.price - lo) / (hi - lo)) * priceH;
+          if (Math.abs(e.offsetY - yy) < 7 && e.offsetY <= geom().mainH) {
+            if (window.confirm(`Delete alert: ${ticker} ${a.direction} ${a.price}?`)) onDeleteAlert(a.id);
+            return;
+          }
+        }
+      }
       if (inPlot && activeTool === "cursor") {
         const hit = hitDrawing(e.offsetX, e.offsetY);
         if (hit) {
@@ -895,7 +937,7 @@ export default function Chart({
       window.removeEventListener("keydown", onKey);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [candles, avgCost, showCost, calc, ind, drawings, selectedId, pending, tool, ticker, canvasH]);
+  }, [candles, avgCost, showCost, calc, ind, drawings, selectedId, pending, tool, ticker, canvasH, alerts, onCreateAlert, onDeleteAlert]);
 
   const undo = () => {
     const prev = undoRef.current.pop();
@@ -953,13 +995,64 @@ export default function Chart({
           </span>
         )}
       </div>
-      <canvas
-        ref={canvasRef}
-        style={{
-          width: "100%", height: canvasH, touchAction: "none", display: "block",
-          cursor: tool === "cursor" ? "grab" : "crosshair",
+      <div
+        style={{ position: "relative" }}
+        onPointerMove={(e) => {
+          const rect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
+          const px = e.clientX - rect.left, py = e.clientY - rect.top;
+          const plotW = rect.width - 64;
+          const nPanels = (ind.rsi ? 1 : 0) + (ind.macd ? 1 : 0);
+          const mainH = canvasH - 24 - nPanels * 88;
+          const priceH = mainH - (ind.volume ? mainH * 0.14 : 0);
+          if (px > plotW + 30 || py < 0 || py > priceH || !candles.length) return;
+          const view = viewRef.current;
+          const sIdx = Math.max(0, Math.floor(view.start));
+          const eIdx = Math.min(candles.length, Math.ceil(view.start + view.count));
+          const vis = candles.slice(sIdx, eIdx);
+          if (!vis.length) return;
+          let lo = Math.min(...vis.map((c) => c.l)), hi = Math.max(...vis.map((c) => c.h));
+          if (showCost && avgCost) { lo = Math.min(lo, avgCost); hi = Math.max(hi, avgCost); }
+          const midP = (lo + hi) / 2;
+          const sp = Math.max((hi - lo) * 1.08, hi * 0.01) / view.priceScale;
+          lo = midP - sp / 2 + view.priceShift; hi = midP + sp / 2 + view.priceShift;
+          const price = lo + ((priceH - py) / priceH) * (hi - lo);
+          if (hideTimer.current) clearTimeout(hideTimer.current);
+          setEdgeBtn({ y: py, price });
         }}
-      />
+        onPointerLeave={() => {
+          if (hideTimer.current) clearTimeout(hideTimer.current);
+          hideTimer.current = setTimeout(() => setEdgeBtn(null), 2500);
+        }}
+        onPointerUp={(e) => {
+          // keep the button tappable briefly after a touch drag ends
+          if (e.pointerType !== "mouse") {
+            if (hideTimer.current) clearTimeout(hideTimer.current);
+            hideTimer.current = setTimeout(() => setEdgeBtn(null), 4000);
+          }
+        }}
+      >
+        <canvas
+          ref={canvasRef}
+          style={{
+            width: "100%", height: canvasH, touchAction: "none", display: "block",
+            cursor: tool === "cursor" ? "grab" : "crosshair",
+          }}
+        />
+        {edgeBtn && onCreateAlert && (
+          <button
+            className="edge-alert-btn"
+            style={{ top: Math.max(0, edgeBtn.y - 13) }}
+            title={`Set price alert at ${edgeBtn.price.toFixed(edgeBtn.price < 10 ? 3 : 2)}`}
+            aria-label={`Set price alert at ${edgeBtn.price.toFixed(2)}`}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              const p = edgeBtn.price;
+              onCreateAlert(Number(p.toFixed(p < 10 ? 3 : 2)));
+            }}
+          >🔔+</button>
+        )}
+      </div>
     </div>
   );
 }

@@ -171,6 +171,7 @@ export default function Dashboard({ userName, devMode }: { userName: string; dev
   const [sort, setSort] = useState<{ key: string; dir: 1 | -1 }>({ key: "ticker", dir: 1 });
   const [newTicker, setNewTicker] = useState("");
   const [msg, setMsg] = useState("");
+  const [toast, setToast] = useState<string | null>(null);
   const [alertForm, setAlertForm] = useState<{ ticker: string; direction: "above" | "below"; price: string } | null>(null);
   const [holdingForm, setHoldingForm] = useState({ ticker: "", shares: "", avgCost: "" });
   const [openHolding, setOpenHolding] = useState<string | null>(null);
@@ -332,6 +333,7 @@ export default function Dashboard({ userName, devMode }: { userName: string; dev
         </div>
       )}
       {msg && <div className="banner error">{msg}</div>}
+      {toast && <div className="banner">{toast}</div>}
 
       <nav className="tabs">
         <button className={tab === "dashboard" ? "active" : ""} onClick={() => setTab("dashboard")}>
@@ -427,8 +429,23 @@ export default function Dashboard({ userName, devMode }: { userName: string; dev
               height={expanded ? 640 : 380}
               resetKey={`${selected}-${tf}-${zoom}`}
               ticker={selected}
+              alerts={alerts.filter((a) => a.ticker === selected)}
+              onCreateAlert={(price) => act(async () => {
+                const cur = quotes[selected]?.price ?? price;
+                const direction = price >= cur ? "above" : "below";
+                await api("/api/alerts", { method: "POST", body: JSON.stringify({ ticker: selected, direction, price }) });
+                await loadMe();
+                setToast(`🔔 Alert set: ${selected} ${direction} ${fmt$(price)} — in-app only, checked while the site is open (no chat/push).`);
+                setTimeout(() => setToast(null), 5000);
+              })}
+              onDeleteAlert={(id) => act(async () => {
+                await api(`/api/alerts?id=${id}`, { method: "DELETE" });
+                await loadMe();
+                setToast("Alert deleted.");
+                setTimeout(() => setToast(null), 3000);
+              })}
             />
-            <div className="muted small">Drag to pan · drag price/time axes to stretch · pinch or Ctrl+scroll to zoom · shaded = extended hours · Indicators menu for gaps/FVG/RSI/MACD · drawing tools above the chart</div>
+            <div className="muted small">Drag to pan · drag price/time axes to stretch · pinch or Ctrl+scroll to zoom · shaded = extended hours · Indicators menu for gaps/FVG/RSI/MACD · drawing tools above the chart · hover/touch then tap 🔔+ on the right edge to set an alert at that price; click an alert line to delete it</div>
           </section>
 
           <section className="card">
