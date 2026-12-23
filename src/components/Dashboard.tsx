@@ -426,8 +426,9 @@ export default function Dashboard({ userName, devMode }: { userName: string; dev
               initialCount={initialCount}
               height={expanded ? 640 : 380}
               resetKey={`${selected}-${tf}-${zoom}`}
+              ticker={selected}
             />
-            <div className="muted small">Drag to pan · drag price/time axes to stretch · pinch or Ctrl+scroll to zoom · shaded = extended hours · MA20/MA50</div>
+            <div className="muted small">Drag to pan · drag price/time axes to stretch · pinch or Ctrl+scroll to zoom · shaded = extended hours · Indicators menu for gaps/FVG/RSI/MACD · drawing tools above the chart</div>
           </section>
 
           <section className="card">

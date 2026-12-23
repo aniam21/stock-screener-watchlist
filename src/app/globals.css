@@ -117,3 +117,20 @@ footer { margin: 20px 0; }
 .analyst-actions li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 0; border-bottom: 1px solid #21262d; }
 .analyst-actions .action-date { font-weight: 600; white-space: nowrap; min-width: 128px; }
 @media (max-width: 560px) { .analyst-actions .action-date { min-width: 0; } }
+
+/* Chart indicators + drawing tools */
+.chart-tools { align-items: center; }
+.ind-menu-wrap { position: relative; }
+.ind-menu {
+  position: absolute; top: calc(100% + 6px); left: 0; z-index: 30;
+  background: #161b22; border: 1px solid #30363d; border-radius: 10px;
+  padding: 10px 12px; min-width: 240px; max-width: min(300px, 86vw);
+  box-shadow: 0 10px 28px rgba(0,0,0,0.5);
+  display: flex; flex-direction: column; gap: 2px;
+}
+.ind-item { display: flex; align-items: center; gap: 8px; padding: 5px 4px; cursor: pointer; font-size: 14px; border-radius: 6px; }
+.ind-item:hover { background: #21262d; }
+.ind-note { margin-top: 8px; line-height: 1.4; }
+.tool-sep { width: 1px; align-self: stretch; background: #30363d; margin: 2px 2px; }
+.tool-btn { min-width: 36px; font-size: 15px; padding: 5px 8px; }
+button:disabled { opacity: 0.4; cursor: default; }
