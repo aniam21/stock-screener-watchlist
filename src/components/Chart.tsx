@@ -685,14 +685,8 @@ export default function Chart({
           ctx.beginPath(); ctx.moveTo(cx, 0); ctx.lineTo(cx, plotH); ctx.stroke();
           if (cur.y <= mainH) { ctx.beginPath(); ctx.moveTo(0, cy); ctx.lineTo(plotW, cy); ctx.stroke(); }
           ctx.setLineDash([]);
-          if (cur.y <= mainH) {
-            const cursorPrice = lo + ((priceH - cy) / priceH) * (hi - lo);
-            ctx.font = "11px system-ui";
-            ctx.fillStyle = "#30363d";
-            ctx.fillRect(plotW + 2, cy - 9, AXIS_R - 4, 18);
-            ctx.fillStyle = "#e6edf3"; ctx.textBaseline = "middle";
-            ctx.fillText(fp(cursorPrice), plotW + 6, cy);
-          }
+          // cursor price tag is a DOM element on the axis (price + tiny
+          // bell alert icon in one div) — see .cursor-price-tag below
           const d = new Date(c.t * 1000);
           const dateLabel = d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })
             + (step < 86400 ? " " + d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false }) : "")
@@ -1101,13 +1095,13 @@ export default function Chart({
     }
   }
   const fpBtn = (p: number) => p.toFixed(p >= 1 ? 2 : p >= 0.1 ? 3 : 4);
-  // edge alert button: 22px tall, centred on the cursor price, clamped
-  // inside the price plot (its CSS right offset keeps it left of the axis)
+  // cursor price tag: 18px tall (same as axis tags), centred on the
+  // cursor price, clamped inside the price plot; sits in the axis area
   const edgeMainH = canvasH - 24 - panels * 88;
   const edgePriceH = edgeMainH - (ind.volume ? edgeMainH * 0.14 : 0);
   const edgeTop = edgeBtn
-    ? Math.min(Math.max(edgeBtn.y - 11, 1), Math.max(1, edgePriceH - 23))
-    : 1;
+    ? Math.min(Math.max(edgeBtn.y - 9, 0), Math.max(0, edgePriceH - 18))
+    : 0;
 
   return (
     <div>
@@ -1200,19 +1194,27 @@ export default function Chart({
             cursor: tool === "cursor" ? "grab" : "crosshair",
           }}
         />
-        {edgeBtn && !alertDrag && onCreateAlert && (
-          <button
-            className="edge-alert-btn"
+        {edgeBtn && !alertDrag && (
+          <div
+            className="cursor-price-tag"
             style={{ top: edgeTop }}
-            title={`Set price alert at ${fpBtn(edgeBtn.price)}`}
-            aria-label={`Set price alert at ${edgeBtn.price.toFixed(2)}`}
             onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              const p = edgeBtn.price;
-              onCreateAlert(Number(p.toFixed(p < 10 ? 3 : 2)));
-            }}
-          ><svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 1.6a.9.9 0 0 1 .9.9c1.9.4 3 1.9 3 4v2.2l1.1 2.3H3L4.1 8.7V6.5c0-2.1 1.1-3.6 3-4A.9.9 0 0 1 8 1.6Z"/><path fill="currentColor" d="M6.4 12.6a1.7 1.7 0 0 0 3.2 0Z"/></svg><span className="edge-alert-plus">+</span></button>
+          >
+            <span className="cursor-price-num">{fpBtn(edgeBtn.price)}</span>
+            {onCreateAlert && (
+              <button
+                className="cursor-price-bell"
+                title={`Set price alert at ${fpBtn(edgeBtn.price)}`}
+                aria-label={`Set price alert at ${edgeBtn.price.toFixed(2)}`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const p = edgeBtn.price;
+                  onCreateAlert(Number(p.toFixed(p < 10 ? 3 : 2)));
+                }}
+              ><svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><path className="bell-body" d="M8 1.8a.8.8 0 0 1 .8.8c1.8.4 2.8 1.8 2.8 3.8v2.1l1 2.1H3.4l1-2.1V6.4c0-2 1-3.4 2.8-3.8A.8.8 0 0 1 8 1.8Z"/><path className="bell-clapper" d="M6.5 12.4a1.6 1.6 0 0 0 3 0Z"/></svg></button>
+            )}
+          </div>
         )}
         {alertDrag?.phase === "pending" && pendingY != null && (
           <div
