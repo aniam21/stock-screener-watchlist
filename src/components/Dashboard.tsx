@@ -3,7 +3,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { signOut } from "next-auth/react";
 import Chart from "./Chart";
 import type { Alert, Candle, Holding, Quote } from "@/lib/types";
-import type { AnalystSource, Insights } from "@/lib/analysts";
+import type { AnalystSource, CoverageItem, Insights } from "@/lib/analysts";
 import { arrowForScore, colorForScore, spectrumPct } from "@/lib/analystScore";
 
 type QuoteX = Quote & {
@@ -77,6 +77,28 @@ function MiniSpectrum({ score }: { score: number | null }) {
     <div className="mini-spectrum" title={`Analyst direction ${score.toFixed(2)} (−1 Strong Sell … +1 Strong Buy)`}>
       <div className="spectrum-track" />
       <div className="spectrum-marker" style={{ left: `${spectrumPct(score)}%`, background: colorForScore(score) }} />
+    </div>
+  );
+}
+
+/**
+ * Skeleton placeholder rows for a pf-grid: same grid class (so columns line
+ * up with the real rows), one shimmer bar per cell. `cellClasses` carries the
+ * per-column classes (alignment / responsive hiding) of the real grid.
+ */
+function GridSkeleton({ gridClass, rows, cellClasses }: { gridClass: string; rows: number; cellClasses: string[] }) {
+  const widths = ["72%", "55%", "80%", "64%", "48%", "70%", "58%"];
+  return (
+    <div aria-hidden="true">
+      {Array.from({ length: rows }, (_, r) => (
+        <div key={r} className={`pf-grid-row ${gridClass} pf-skel-row`}>
+          {cellClasses.map((c, i) => (
+            <span key={i} className={c}>
+              <span className="skel-bar" style={{ width: widths[(r + i) % widths.length] }} />
+            </span>
+          ))}
+        </div>
+      ))}
     </div>
   );
 }
@@ -178,13 +200,13 @@ export default function Dashboard({ userName, devMode }: { userName: string; dev
   const [history, setHistory] = useState<{ t: number; v: number }[]>([]);
   // Portfolio analyst coverage: null = all holdings (default).
   const [pfSelection, setPfSelection] = useState<string[] | null>(null);
-  const [pfInsights, setPfInsights] = useState<Record<string, Insights>>({});
+  const [pfInsights, setPfInsights] = useState<Record<string, CoverageItem>>({});
   const [pfLoading, setPfLoading] = useState<Record<string, boolean>>({});
   const [pfErrors, setPfErrors] = useState<Record<string, string>>({});
   const [pfShow, setPfShow] = useState(20);
   const [pfSort, setPfSort] = useState<"upside" | "recent" | "ticker">("upside");
   const [pfNonce, setPfNonce] = useState(0);
-  const pfCache = useRef(new Map<string, { at: number; data: Insights }>());
+  const pfCache = useRef(new Map<string, { at: number; data: CoverageItem }>());
   const pfInflight = useRef(new Set<string>());
   const alertsRef = useRef<Alert[]>([]);
   alertsRef.current = alerts;
@@ -299,7 +321,9 @@ export default function Dashboard({ userName, devMode }: { userName: string; dev
     else setPfSel(next);
   };
 
-  // Fetch insights for selected portfolio tickers: client cache (30m) + dedup + max 3 concurrent.
+  // Fetch analyst coverage for selected portfolio tickers in ONE lean batch
+  // request (only the fields the grids render), with a 30m client cache.
+  // Cached tickers render immediately; the rest show skeleton rows.
   // Server also caches per ticker (6h), so this stays gentle on sources.
   useEffect(() => {
     if (tab !== "portfolio" || !pfSelected.length) return;
@@ -313,28 +337,29 @@ export default function Dashboard({ userName, devMode }: { userName: string; dev
     });
     if (!want.length) return;
     let cancelled = false;
-    const queue = [...want];
-    const worker = async () => {
-      while (queue.length && !cancelled) {
-        const t = queue.shift() as string;
-        pfInflight.current.add(t);
-        setPfLoading((p) => ({ ...p, [t]: true }));
-        try {
-          const data = (await api(`/api/insights?ticker=${t}`)) as Insights;
-          pfCache.current.set(t, { at: Date.now(), data });
-          if (!cancelled) {
-            setPfInsights((p) => ({ ...p, [t]: data }));
-            setPfErrors((p) => { const n = { ...p }; delete n[t]; return n; });
-          }
-        } catch (e) {
-          if (!cancelled) setPfErrors((p) => ({ ...p, [t]: e instanceof Error ? e.message : "Failed to load" }));
-        } finally {
-          pfInflight.current.delete(t);
-          if (!cancelled) setPfLoading((p) => ({ ...p, [t]: false }));
-        }
-      }
-    };
-    void Promise.all([worker(), worker(), worker()]);
+    for (const t of want) pfInflight.current.add(t);
+    setPfLoading((p) => ({ ...p, ...Object.fromEntries(want.map((t) => [t, true])) }));
+    api(`/api/insights/batch?tickers=${want.join(",")}`)
+      .then((d) => {
+        const items = (d.items ?? []) as CoverageItem[];
+        for (const item of items) pfCache.current.set(item.ticker, { at: Date.now(), data: item });
+        if (cancelled) return;
+        setPfInsights((p) => ({ ...p, ...Object.fromEntries(items.map((i) => [i.ticker, i])) }));
+        setPfErrors((p) => {
+          const n = { ...p };
+          for (const i of items) delete n[i.ticker];
+          return n;
+        });
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        const message = e instanceof Error ? e.message : "Failed to load";
+        setPfErrors((p) => ({ ...p, ...Object.fromEntries(want.map((t) => [t, message])) }));
+      })
+      .finally(() => {
+        for (const t of want) pfInflight.current.delete(t);
+        if (!cancelled) setPfLoading((p) => ({ ...p, ...Object.fromEntries(want.map((t) => [t, false])) }));
+      });
     return () => { cancelled = true; };
     // pfInsights intentionally excluded: cache check above seeds state without refetching.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -397,10 +422,9 @@ export default function Dashboard({ userName, devMode }: { userName: string; dev
     const rows = pfSelected.map((t) => {
       const ins = pfInsights[t];
       const price = quotes[t]?.price ?? null;
-      const avgTarget = ins?.sources.find((s) => s.available && s.avgTarget != null)?.avgTarget
-        ?? quotes[t]?.analyst?.avgTarget ?? null;
+      const avgTarget = ins?.avgTarget ?? quotes[t]?.analyst?.avgTarget ?? null;
       const upside = avgTarget != null && price ? ((avgTarget - price) / price) * 100 : null;
-      const latest = ins?.actions?.length ? Math.max(...ins.actions.map((a) => a.date)) : null;
+      const latest = ins?.latestRatingAt ?? null;
       return { t, price, overall: ins?.overall ?? null, avgTarget, upside, latest };
     });
     if (pfSort === "upside") rows.sort((a, b) => (b.upside ?? -Infinity) - (a.upside ?? -Infinity));
@@ -410,15 +434,16 @@ export default function Dashboard({ userName, devMode }: { userName: string; dev
   }, [pfSelected, pfInsights, quotes, pfSort]);
 
   const pfEarnings = useMemo(() => {
-    const now = Date.now() - 86_400_000;
     return pfSelected
       .map((t) => {
-        const dates = (pfInsights[t]?.earnings ?? []).filter((e) => e.date >= now).sort((a, b) => a.date - b.date);
-        return dates.length ? { t, date: dates[0].date, sources: dates.length, url: dates[0].url } : null;
+        const e = pfInsights[t]?.earnings;
+        return e ? { t, date: e.date, sources: e.sources, url: e.url } : null;
       })
       .filter((x): x is NonNullable<typeof x> => x != null)
       .sort((a, b) => a.date - b.date);
   }, [pfSelected, pfInsights]);
+
+  const pfAnyLoading = pfSelected.some((t) => pfLoading[t]);
 
   const pfTargetWatch = useMemo(
     () => pfConsensus.filter((r) => r.upside != null && r.upside <= 5),
@@ -723,7 +748,8 @@ export default function Dashboard({ userName, devMode }: { userName: string; dev
                 <>
                   <h3>Value history</h3>
                   <p className="muted small">Today&apos;s share counts at past daily closes — how current positions would have moved, not your actual past balance.</p>
-                  <HistoryChart points={history} cost={portfolio.cost} />
+                  <PortfolioGraph points={history} cost={portfolio.cost}
+                    tiles={portfolio.rows.map((r) => ({ ticker: r.h.ticker, value: r.value, changePct: r.q?.changePct ?? null }))} />
                 </>
               )}
               <table>
@@ -762,58 +788,74 @@ export default function Dashboard({ userName, devMode }: { userName: string; dev
             <div className="pf-coverage">
               <div className="row spread wrapflex" style={{ marginBottom: 0 }}>
                 <h3 style={{ margin: 0 }}>Analyst coverage</h3>
-                <button className="chip" onClick={refreshPf} disabled={pfSelected.some((t) => pfLoading[t])}>
-                  {pfSelected.some((t) => pfLoading[t]) ? "Loading…" : "Refresh"}
+                <button className="chip pf-refresh" onClick={refreshPf} disabled={pfAnyLoading}>
+                  {pfAnyLoading ? <><span className="pf-spinner" aria-hidden="true" />Loading…</> : "Refresh"}
                 </button>
               </div>
               <p className="muted small" style={{ margin: "4px 0 8px" }}>
                 Pick which portfolio stocks to include — ratings, consensus, earnings and target watch below follow the selection.
               </p>
               <div className="pf-selector" role="group" aria-label="Select portfolio stocks">
-                <button className={pfAllSelected ? "pf-chip active" : "pf-chip"} onClick={() => setPfSel(null)}>All</button>
+                <button className={pfAllSelected ? "pf-chip active" : "pf-chip"} onClick={() => setPfSel(null)}>
+                  All{pfAnyLoading && <span className="pf-chip-dot" aria-hidden="true" />}
+                </button>
                 {holdingTickers.map((t) => (
                   <button key={t} aria-pressed={!pfAllSelected && pfSelected.includes(t)}
                     className={!pfAllSelected && pfSelected.includes(t) ? "pf-chip active" : "pf-chip"}
-                    onClick={() => togglePfTicker(t)}>{t}</button>
+                    onClick={() => togglePfTicker(t)}>
+                    {t}{pfLoading[t] && <span className="pf-chip-dot" aria-hidden="true" />}
+                  </button>
                 ))}
                 <span className="muted small pf-count">{pfSelected.length} of {holdingTickers.length} selected</span>
               </div>
 
               <h4 className="pf-h">Latest analyst ratings</h4>
-              {pfFeed.length ? (
-                <>
-                  <ul className="analyst-actions pf-feed">
-                    {pfFeed.slice(0, pfShow).map((a, i) => {
-                      const price = quotes[a.ticker]?.price;
-                      const upside = a.target != null && price ? ((a.target - price) / price) * 100 : null;
-                      return (
-                        <li key={`${a.ticker}-${a.date}-${a.firm}-${i}`}>
-                          <span className="action-date">{fmtDate(a.date)} <span className="muted">({fmtAgo(a.date)})</span></span>
-                          <button className="pf-ticker" title={`Open ${a.ticker} chart`}
-                            onClick={() => { setSelected(a.ticker); setTab("dashboard"); }}>{a.ticker}</button>
-                          <AnalystPill label={a.rating} score={a.score} />
-                          <span>{a.firm}{a.analyst ? <span className="muted"> · {a.analyst}</span> : null}</span>
-                          {a.action && <span className="muted small">{a.action}</span>}
-                          {a.target != null && (
-                            <span className="small">
-                              target {a.prevTarget != null && a.prevTarget !== a.target ? <>{fmt$(a.prevTarget)} → </> : null}{fmt$(a.target)}
-                              {upside != null && <> (<span className={cls(upside)}>{fmtPct(upside)}</span>)</>}
-                            </span>
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                  {pfFeed.length > pfShow && (
-                    <button className="chip" onClick={() => setPfShow((n) => n + 20)}>
-                      Show more ({pfFeed.length - pfShow} older)
-                    </button>
-                  )}
-                </>
-              ) : (
-                <p className="muted small">
-                  {pfSelected.some((t) => pfLoading[t]) ? "Loading analyst ratings…" : "No dated analyst ratings found for the selected stocks."}
-                </p>
+              <div className="pf-grid" role="table" aria-label="Latest analyst ratings">
+                <div className="pf-grid-row pf-grid-feed pf-grid-head" role="row">
+                  <span className="c-date">Date</span>
+                  <span className="c-ticker">Ticker</span>
+                  <span className="c-rating">Rating</span>
+                  <span className="c-firm">Firm / Analyst</span>
+                  <span className="c-action">Action</span>
+                  <span className="c-target num">Target</span>
+                  <span className="c-upside num">Upside</span>
+                </div>
+                {pfFeed.slice(0, pfShow).map((a, i) => {
+                  const price = quotes[a.ticker]?.price;
+                  const upside = a.target != null && price ? ((a.target - price) / price) * 100 : null;
+                  return (
+                    <div key={`${a.ticker}-${a.date}-${a.firm}-${i}`} className="pf-grid-row pf-grid-feed" role="row">
+                      <span className="c-date">{fmtDate(a.date)} <span className="muted pf-ago">({fmtAgo(a.date)})</span></span>
+                      <span className="c-ticker">
+                        <button className="pf-ticker" title={`Open ${a.ticker} chart`}
+                          onClick={() => { setSelected(a.ticker); setTab("dashboard"); }}>{a.ticker}</button>
+                      </span>
+                      <span className="c-rating"><AnalystPill label={a.rating} score={a.score} /></span>
+                      <span className="c-firm pf-ellipsis" title={`${a.firm}${a.analyst ? ` · ${a.analyst}` : ""}`}>
+                        {a.firm}{a.analyst ? <span className="muted"> · {a.analyst}</span> : null}
+                      </span>
+                      <span className="c-action muted">{a.action ?? "—"}</span>
+                      <span className="c-target num">
+                        {a.target != null
+                          ? <>{a.prevTarget != null && a.prevTarget !== a.target ? <span className="muted">{fmt$(a.prevTarget)} → </span> : null}{fmt$(a.target)}</>
+                          : <span className="muted">—</span>}
+                      </span>
+                      <span className={`c-upside num ${upside != null ? cls(upside) : "muted"}`}>{upside != null ? fmtPct(upside) : "—"}</span>
+                    </div>
+                  );
+                })}
+                {pfAnyLoading && (
+                  <GridSkeleton gridClass="pf-grid-feed" rows={pfFeed.length ? 2 : 5}
+                    cellClasses={["c-date", "c-ticker", "c-rating", "c-firm", "c-action", "c-target num", "c-upside num"]} />
+                )}
+              </div>
+              {!pfFeed.length && !pfAnyLoading && (
+                <p className="muted small">No dated analyst ratings found for the selected stocks.</p>
+              )}
+              {pfFeed.length > pfShow && (
+                <button className="chip" style={{ marginTop: 8 }} onClick={() => setPfShow((n) => n + 20)}>
+                  Show more ({pfFeed.length - pfShow} older)
+                </button>
               )}
               {pfSelected.filter((t) => !pfLoading[t] && (pfErrors[t] || (pfInsights[t] && !pfInsights[t].actions?.length))).map((t) => (
                 <p key={t} className="muted small" style={{ margin: "2px 0" }}>
@@ -831,56 +873,115 @@ export default function Dashboard({ userName, devMode }: { userName: string; dev
                   ))}
                 </span>
               </div>
-              <div className="pf-consensus">
-                {pfConsensus.map((r) => (
-                  <div key={r.t} className="pf-cons-row">
-                    <button className="pf-ticker" title={`Open ${r.t} chart`}
-                      onClick={() => { setSelected(r.t); setTab("dashboard"); }}>{r.t}</button>
-                    {r.overall ? <AnalystPill label={r.overall.label} score={r.overall.score} />
-                      : <span className="muted small">{pfLoading[r.t] ? "loading…" : "no consensus"}</span>}
-                    <MiniSpectrum score={r.overall?.score ?? null} />
-                    <span className="small">
-                      {r.avgTarget != null ? <>target {fmt$(r.avgTarget)}{r.upside != null && <> (<span className={cls(r.upside)}>{fmtPct(r.upside)}</span>)</>}</> : <span className="muted">no target</span>}
-                    </span>
-                    <span className="muted small">{r.latest ? `latest ${fmtDate(r.latest)} (${fmtAgo(r.latest)})` : "no dated rating"}</span>
-                  </div>
-                ))}
+              <div className="pf-grid" role="table" aria-label="Consensus snapshot">
+                <div className="pf-grid-row pf-grid-cons pf-grid-head" role="row">
+                  <span className="c-ticker">Ticker</span>
+                  <span className="c-direction">Direction</span>
+                  <span className="c-target num">Avg target</span>
+                  <span className="c-upside num">Upside</span>
+                  <span className="c-latest">Latest rating</span>
+                  <span className="c-flag">Flag</span>
+                </div>
+                {pfConsensus.map((r) => {
+                  const pending = pfLoading[r.t] && !pfInsights[r.t];
+                  return (
+                    <div key={r.t} className="pf-grid-row pf-grid-cons" role="row">
+                      <span className="c-ticker">
+                        <button className="pf-ticker" title={`Open ${r.t} chart`}
+                          onClick={() => { setSelected(r.t); setTab("dashboard"); }}>{r.t}</button>
+                      </span>
+                      <span className="c-direction">
+                        {pending ? <span className="skel-bar" style={{ width: "78%" }} />
+                          : r.overall ? <><AnalystPill label={r.overall.label} score={r.overall.score} /><MiniSpectrum score={r.overall.score} /></>
+                          : <span className="muted small">no consensus</span>}
+                      </span>
+                      <span className="c-target num">
+                        {pending ? <span className="skel-bar" style={{ width: "62%" }} />
+                          : r.avgTarget != null ? fmt$(r.avgTarget) : <span className="muted">—</span>}
+                      </span>
+                      <span className={`c-upside num ${r.upside != null && !pending ? cls(r.upside) : "muted"}`}>
+                        {pending ? <span className="skel-bar" style={{ width: "70%" }} />
+                          : r.upside != null ? fmtPct(r.upside) : "—"}
+                      </span>
+                      <span className="c-latest muted">
+                        {pending ? <span className="skel-bar" style={{ width: "84%" }} />
+                          : r.latest ? <>{fmtDate(r.latest)} <span className="pf-ago">({fmtAgo(r.latest)})</span></> : "no dated rating"}
+                      </span>
+                      <span className="c-flag">
+                        {!pending && r.upside != null && r.upside <= 5 && (
+                          <span className="pf-flag">{r.upside < 0 ? "above target" : "near target"}</span>
+                        )}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
 
               <div className="pf-cols">
                 <div>
                   <h4 className="pf-h">Upcoming earnings</h4>
-                  {pfEarnings.length ? (
-                    <ul className="pf-list">
-                      {pfEarnings.map((e) => {
-                        const days = Math.ceil((e.date - Date.now()) / 86_400_000);
-                        return (
-                          <li key={e.t}>
+                  <div className="pf-grid" role="table" aria-label="Upcoming earnings">
+                    <div className="pf-grid-row pf-grid-earn pf-grid-head" role="row">
+                      <span className="c-ticker">Ticker</span>
+                      <span className="c-date">Date</span>
+                      <span className="c-in num">In</span>
+                      <span className="c-notes">Notes</span>
+                    </div>
+                    {pfEarnings.map((e) => {
+                      const days = Math.ceil((e.date - Date.now()) / 86_400_000);
+                      return (
+                        <div key={e.t} className="pf-grid-row pf-grid-earn" role="row">
+                          <span className="c-ticker">
                             <button className="pf-ticker" onClick={() => { setSelected(e.t); setTab("dashboard"); }}>{e.t}</button>
-                            <span>{new Date(e.date).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}</span>
-                            <span className="muted small">{days <= 0 ? "today" : days === 1 ? "tomorrow" : `in ${days}d`}{e.sources > 1 ? " · sources may differ" : ""}</span>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  ) : <p className="muted small">{pfSelected.some((t) => pfLoading[t]) ? "Loading…" : "No upcoming earnings estimates for the selected stocks."}</p>}
+                          </span>
+                          <span className="c-date">
+                            {new Date(e.date).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })}
+                          </span>
+                          <span className="c-in num">{days <= 0 ? "today" : days === 1 ? "1d" : `${days}d`}</span>
+                          <span className="c-notes muted">{e.sources > 1 ? "sources may differ" : "estimate"}</span>
+                        </div>
+                      );
+                    })}
+                    {pfAnyLoading && !pfEarnings.length && (
+                      <GridSkeleton gridClass="pf-grid-earn" rows={3}
+                        cellClasses={["c-ticker", "c-date", "c-in num", "c-notes"]} />
+                    )}
+                  </div>
+                  {!pfEarnings.length && !pfAnyLoading && (
+                    <p className="muted small">No upcoming earnings estimates for the selected stocks.</p>
+                  )}
                 </div>
                 <div>
                   <h4 className="pf-h">Target watch</h4>
-                  {pfTargetWatch.length ? (
-                    <ul className="pf-list">
-                      {pfTargetWatch.map((r) => (
-                        <li key={r.t}>
+                  <div className="pf-grid" role="table" aria-label="Target watch">
+                    <div className="pf-grid-row pf-grid-watch pf-grid-head" role="row">
+                      <span className="c-ticker">Ticker</span>
+                      <span className="c-price num">Price</span>
+                      <span className="c-target num">Avg target</span>
+                      <span className="c-upside num">Upside</span>
+                      <span className="c-flag">Flag</span>
+                    </div>
+                    {pfTargetWatch.map((r) => (
+                      <div key={r.t} className="pf-grid-row pf-grid-watch" role="row">
+                        <span className="c-ticker">
                           <button className="pf-ticker" onClick={() => { setSelected(r.t); setTab("dashboard"); }}>{r.t}</button>
-                          <span className="small">
-                            {fmt$(r.price)} vs avg target {fmt$(r.avgTarget)}{" "}
-                            <span className={cls(r.upside ?? 0)}>({fmtPct(r.upside)})</span>
-                          </span>
+                        </span>
+                        <span className="c-price num">{fmt$(r.price)}</span>
+                        <span className="c-target num">{fmt$(r.avgTarget)}</span>
+                        <span className={`c-upside num ${cls(r.upside ?? 0)}`}>{fmtPct(r.upside)}</span>
+                        <span className="c-flag">
                           <span className="pf-flag">{(r.upside ?? 0) < 0 ? "above target" : "near target"}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : <p className="muted small">No selected stock is within 5% of its average analyst target.</p>}
+                        </span>
+                      </div>
+                    ))}
+                    {pfAnyLoading && !pfTargetWatch.length && (
+                      <GridSkeleton gridClass="pf-grid-watch" rows={2}
+                        cellClasses={["c-ticker", "c-price num", "c-target num", "c-upside num", "c-flag"]} />
+                    )}
+                  </div>
+                  {!pfTargetWatch.length && !pfAnyLoading && (
+                    <p className="muted small">No selected stock is within 5% of its average analyst target.</p>
+                  )}
                 </div>
               </div>
               <p className="muted small" style={{ marginTop: 10 }}>
@@ -948,5 +1049,121 @@ function HistoryChart({ points, cost }: { points: { t: number; v: number }[]; co
         </div>
       )}
     </div>
+  );
+}
+
+interface TreemapTile { ticker: string; value: number; changePct: number | null }
+
+/**
+ * Portfolio value-history graph. Easter egg: triple-click / triple-tap
+ * toggles it into an S&P-style treemap heatmap — tile size = holding value,
+ * colour = today's % move — and triple-clicking again toggles back.
+ */
+function PortfolioGraph({ points, cost, tiles }: { points: { t: number; v: number }[]; cost: number; tiles: TreemapTile[] }) {
+  const [heatmap, setHeatmap] = useState(false);
+  const clicks = useRef<number[]>([]);
+  const onClick = (e: React.MouseEvent) => {
+    const now = Date.now();
+    clicks.current = [...clicks.current.filter((t) => now - t < 550), now];
+    if (clicks.current.length >= 3) {
+      clicks.current = [];
+      e.preventDefault();
+      setHeatmap((h) => !h);
+    }
+  };
+  return (
+    <div onClick={onClick} style={{ userSelect: "none", WebkitUserSelect: "none" }}>
+      <div key={heatmap ? "heat" : "line"} className="pf-graph-swap">
+        {heatmap ? <PortfolioTreemap tiles={tiles} /> : <HistoryChart points={points} cost={cost} />}
+      </div>
+    </div>
+  );
+}
+
+/** Squarified treemap layout: rectangles sized by value inside W x H. */
+function squarify(tiles: TreemapTile[], W: number, H: number) {
+  const items = tiles.filter((t) => t.value > 0).sort((a, b) => b.value - a.value);
+  const total = items.reduce((sum, t) => sum + t.value, 0);
+  if (!total) return [];
+  const scaled = items.map((t) => ({ ...t, area: (t.value / total) * W * H }));
+  const rects: (TreemapTile & { x: number; y: number; w: number; h: number })[] = [];
+  let x = 0, y = 0, w = W, h = H;
+  let row: typeof scaled = [];
+  const worst = (r: typeof scaled, side: number) => {
+    const sum = r.reduce((s2, t) => s2 + t.area, 0);
+    return Math.max(...r.map((t) => Math.max((side * side * t.area) / (sum * sum), (sum * sum) / (side * side * t.area))));
+  };
+  const layoutRow = () => {
+    const sum = row.reduce((s2, t) => s2 + t.area, 0);
+    if (w >= h) {
+      const rw = sum / h;
+      let cy = y;
+      for (const t of row) { const rh = t.area / rw; rects.push({ ...t, x, y: cy, w: rw, h: rh }); cy += rh; }
+      x += rw; w -= rw;
+    } else {
+      const rh = sum / w;
+      let cx = x;
+      for (const t of row) { const rw = t.area / rh; rects.push({ ...t, x: cx, y, w: rw, h: rh }); cx += rw; }
+      y += rh; h -= rh;
+    }
+    row = [];
+  };
+  for (const t of scaled) {
+    const side = Math.min(w, h);
+    if (row.length && worst([...row, t], side) > worst(row, side)) layoutRow();
+    row.push(t);
+  }
+  if (row.length) layoutRow();
+  return rects;
+}
+
+/** Red (down) / grey (flat) / green (up), saturating around +/-4% today. */
+function heatColor(pct: number | null): string {
+  if (pct == null || !Number.isFinite(pct)) return "#2d333b";
+  const t = Math.min(1, Math.abs(pct) / 4);
+  const from = [45, 51, 59];
+  const to = pct >= 0 ? [22, 128, 57] : [185, 32, 32];
+  const c = from.map((v, i) => Math.round(v + (to[i] - v) * t));
+  return `rgb(${c[0]},${c[1]},${c[2]})`;
+}
+
+function PortfolioTreemap({ tiles }: { tiles: TreemapTile[] }) {
+  const W = 720, H = 180;
+  const total = tiles.reduce((sum, t) => sum + Math.max(0, t.value), 0);
+  const rects = squarify(tiles, W, H);
+  if (!rects.length) return <p className="muted small">No priced holdings to show.</p>;
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block" }}
+      role="img" aria-label="Portfolio heatmap: tile size is holding value, colour is today's move">
+      {rects.map((r) => {
+        const alloc = total ? (r.value / total) * 100 : 0;
+        const showMain = r.w >= 54 && r.h >= 34;
+        const showDetail = r.w >= 118 && r.h >= 62;
+        return (
+          <g key={r.ticker}>
+            <rect x={r.x + 1} y={r.y + 1} width={Math.max(0, r.w - 2)} height={Math.max(0, r.h - 2)}
+              rx={3} fill={heatColor(r.changePct)} stroke="#0d1117" strokeWidth={1}>
+              <title>{`${r.ticker} · ${fmt$(r.value)} (${alloc.toFixed(1)}% of portfolio) · today ${fmtPct(r.changePct)}`}</title>
+            </rect>
+            {showMain && (
+              <>
+                <text x={r.x + r.w / 2} y={r.y + r.h / 2 - (showDetail ? 12 : 2)} textAnchor="middle"
+                  fill="#fff" fontSize={showDetail ? 16 : 13} fontWeight={700}
+                  style={{ textShadow: "0 1px 2px rgba(0,0,0,0.55)" }}>{r.ticker}</text>
+                <text x={r.x + r.w / 2} y={r.y + r.h / 2 + (showDetail ? 6 : 13)} textAnchor="middle"
+                  fill="rgba(255,255,255,0.92)" fontSize={11.5}
+                  style={{ textShadow: "0 1px 2px rgba(0,0,0,0.55)" }}>{fmtPct(r.changePct)}</text>
+                {showDetail && (
+                  <text x={r.x + r.w / 2} y={r.y + r.h / 2 + 23} textAnchor="middle"
+                    fill="rgba(255,255,255,0.8)" fontSize={11}>
+                    {fmt$(r.value)} · {alloc.toFixed(1)}%
+                  </text>
+                )}
+              </>
+            )}
+          </g>
+        );
+      })}
+    </svg>
   );
 }

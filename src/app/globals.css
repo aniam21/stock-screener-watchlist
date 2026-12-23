@@ -198,23 +198,113 @@ button:disabled { opacity: 0.4; cursor: default; }
   font-variant-numeric: tabular-nums;
 }
 .pf-ticker:hover { background: #30363d; border-color: #484f58; }
-.pf-feed .action-date { min-width: 118px; }
-.pf-consensus { display: flex; flex-direction: column; }
-.pf-cons-row {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
-  padding: 6px 0; border-bottom: 1px solid #21262d;
-}
-.pf-cons-row .mini-spectrum { margin: 0; width: 90px; }
 .pf-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 28px; }
-.pf-list { list-style: none; padding: 0; margin: 4px 0; }
-.pf-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 5px 0; border-bottom: 1px solid #21262d; }
 .pf-flag {
   font-size: 11px; font-weight: 700; color: #f0b72f;
   border: 1px solid rgba(210,153,34,0.5); background: rgba(210,153,34,0.1);
   border-radius: 999px; padding: 0 8px; line-height: 1.6; white-space: nowrap;
 }
-@media (max-width: 640px) {
-  .pf-cols { grid-template-columns: 1fr; }
-  .pf-feed .action-date { min-width: 0; }
-  .pf-cons-row .mini-spectrum { width: 70px; }
+
+/* Aligned grids: header + rows share column tracks so every detail lines up */
+.pf-grid { font-size: 13px; font-variant-numeric: tabular-nums; }
+.pf-grid-row {
+  display: grid; align-items: center; column-gap: 12px;
+  padding: 6px 8px; min-height: 33px;
+  border-bottom: 1px solid #21262d;
 }
+.pf-grid-row:nth-child(even) { background: rgba(255,255,255,0.02); }
+.pf-grid-row:not(.pf-grid-head):hover { background: #1c2330; }
+.pf-grid-head {
+  min-height: 0; padding: 4px 8px;
+  color: #8b949e; font-size: 11px; font-weight: 700;
+  letter-spacing: 0.06em; text-transform: uppercase;
+  border-bottom: 1px solid #30363d; background: none !important;
+}
+.pf-grid .num { text-align: right; }
+.pf-grid-feed  { grid-template-columns: 148px 62px 118px minmax(130px, 1fr) 92px 124px 74px; }
+.pf-grid-cons  { grid-template-columns: 62px 218px 96px 80px 152px minmax(104px, 1fr); }
+.pf-grid-earn  { grid-template-columns: 62px 148px 52px minmax(90px, 1fr); }
+.pf-grid-watch { grid-template-columns: 62px 80px 92px 74px minmax(96px, 1fr); }
+.pf-grid-cons .c-direction { display: flex; align-items: center; gap: 12px; }
+.pf-grid-cons .mini-spectrum { margin: 0; width: 84px; flex: none; }
+.pf-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pf-ago { font-size: 12px; }
+
+/* Loading states */
+.skel-bar {
+  display: block; height: 12px; border-radius: 4px;
+  background: linear-gradient(90deg, #21262d 25%, #2d333b 50%, #21262d 75%);
+  background-size: 200% 100%;
+  animation: pf-shimmer 1.3s ease-in-out infinite;
+}
+.pf-grid .num .skel-bar { margin-left: auto; }
+@keyframes pf-shimmer { from { background-position: 120% 0; } to { background-position: -80% 0; } }
+.pf-refresh { display: inline-flex; align-items: center; gap: 7px; }
+.pf-spinner {
+  width: 12px; height: 12px; border-radius: 50%; flex: none;
+  border: 2px solid #30363d; border-top-color: #79b8ff;
+  animation: pf-spin 0.7s linear infinite;
+}
+@keyframes pf-spin { to { transform: rotate(360deg); } }
+.pf-chip-dot {
+  display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+  background: #79b8ff; margin-left: 6px; vertical-align: 1px;
+  animation: pf-pulse 1s ease-in-out infinite;
+}
+@keyframes pf-pulse { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .skel-bar, .pf-spinner, .pf-chip-dot { animation: none; }
+}
+
+/* Narrow: drop lower-priority columns, then stack feed/consensus rows */
+@media (max-width: 920px) {
+  .pf-grid-feed { grid-template-columns: 132px 58px 112px minmax(110px, 1fr) 112px 70px; }
+  .pf-grid-feed .c-action { display: none; }
+  .pf-grid-cons { grid-template-columns: 58px 196px 88px 74px 132px minmax(96px, 1fr); }
+}
+@media (max-width: 720px) {
+  .pf-cols { grid-template-columns: 1fr; }
+  .pf-grid-cons { grid-template-columns: 58px minmax(150px, 1fr) 84px 72px 124px; }
+  .pf-grid-cons .c-flag { display: none; }
+  .pf-grid-cons .mini-spectrum { display: none; }
+}
+@media (max-width: 560px) {
+  .pf-grid { font-size: 12.5px; }
+  .pf-grid-head { display: none; }
+  .pf-ago { display: none; }
+  .pf-grid-feed {
+    grid-template-columns: 88px 54px minmax(96px, 1fr) 92px;
+    grid-template-areas:
+      "date ticker rating target"
+      "firm firm firm upside";
+    row-gap: 2px;
+  }
+  .pf-grid-feed .c-date { grid-area: date; }
+  .pf-grid-feed .c-ticker { grid-area: ticker; }
+  .pf-grid-feed .c-rating { grid-area: rating; }
+  .pf-grid-feed .c-firm { grid-area: firm; }
+  .pf-grid-feed .c-target { grid-area: target; }
+  .pf-grid-feed .c-upside { grid-area: upside; }
+  .pf-grid-cons {
+    grid-template-columns: 54px minmax(110px, 1fr) 84px 70px;
+    grid-template-areas:
+      "ticker direction target upside"
+      "ticker latest latest latest";
+    row-gap: 2px;
+  }
+  .pf-grid-cons .c-ticker { grid-area: ticker; }
+  .pf-grid-cons .c-direction { grid-area: direction; }
+  .pf-grid-cons .c-target { grid-area: target; }
+  .pf-grid-cons .c-upside { grid-area: upside; }
+  .pf-grid-cons .c-latest { grid-area: latest; }
+  .pf-grid-earn { grid-template-columns: 54px 128px 44px minmax(70px, 1fr); }
+  .pf-grid-watch { grid-template-columns: 54px 72px 84px 68px minmax(84px, 1fr); }
+}
+
+/* Portfolio graph swap (line <-> heatmap easter egg) */
+.pf-graph-swap { animation: pf-graph-in 0.28s ease-out; transform-origin: center; }
+@keyframes pf-graph-in {
+  from { opacity: 0; transform: scale(0.985); }
+  to { opacity: 1; transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) { .pf-graph-swap { animation: none; } }

@@ -256,6 +256,68 @@ async function news(ticker: string): Promise<Insights["news"]> {
   }
 }
 
+/**
+ * Lean per-ticker summary for the Portfolio "Analyst coverage" grids.
+ * Only what those grids render: overall direction, targets, latest rating
+ * date, the most recent dated actions (capped), and next earnings.
+ * Omits news, per-source cards and other heavy fields from Insights, so a
+ * batch of these is a fraction of the size of N full insights payloads.
+ */
+export interface CoverageAction {
+  analyst: string;
+  firm: string;
+  rating: string;
+  score: number | null;
+  action: string | null;
+  target: number | null;
+  prevTarget: number | null;
+  date: number;
+}
+export interface CoverageItem {
+  ticker: string;
+  overall: OverallDirection | null;
+  avgTarget: number | null;
+  highTarget: number | null;
+  lowTarget: number | null;
+  latestRatingAt: number | null;
+  actions: CoverageAction[];
+  /** Source page for the individual actions (same for all of them). */
+  actionsUrl: string | null;
+  earnings: { date: number; sources: number; url: string } | null;
+  fetchedAt: number;
+}
+
+const round3 = (n: number | null) => (n == null ? null : Math.round(n * 1000) / 1000);
+
+export function summarizeCoverage(ins: Insights, maxActions = 10): CoverageItem {
+  const targetSrc = ins.sources.find((s) => s.available && s.avgTarget != null);
+  const upcoming = ins.earnings
+    .filter((e) => e.date >= Date.now() - 86_400_000)
+    .sort((a, b) => a.date - b.date);
+  return {
+    ticker: ins.ticker,
+    overall: ins.overall ? { ...ins.overall, score: round3(ins.overall.score) as number } : null,
+    avgTarget: targetSrc?.avgTarget ?? null,
+    highTarget: targetSrc?.highTarget ?? null,
+    lowTarget: targetSrc?.lowTarget ?? null,
+    latestRatingAt: ins.actions.length ? Math.max(...ins.actions.map((a) => a.date)) : null,
+    actions: ins.actions.slice(0, maxActions).map((a) => ({
+      analyst: a.analyst, firm: a.firm, rating: a.rating, score: round3(a.score),
+      action: a.action, target: a.target, prevTarget: a.prevTarget, date: a.date,
+    })),
+    actionsUrl: ins.actions[0]?.url ?? null,
+    earnings: upcoming.length
+      ? { date: upcoming[0].date, sources: upcoming.length, url: upcoming[0].url }
+      : null,
+    fetchedAt: ins.fetchedAt,
+  };
+}
+
+/** Coverage summaries for many tickers in parallel, reusing the per-ticker cache. */
+export async function getCoverage(tickers: string[]): Promise<CoverageItem[]> {
+  return Promise.all(tickers.map(async (t) => summarizeCoverage(await getInsights(t))));
+}
+
 export async function getInsights(ticker: string): Promise<Insights> {
   return cached(`insights:${ticker}`, 6 * 3600_000, async () => {
     const [tv, zk, sa, mb, tr, nw] = await Promise.all([
